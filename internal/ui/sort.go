@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"regexp"
 	"sort"
 	"strings"
 
@@ -64,6 +65,28 @@ func (m Model) filterHosts(query string) []config.SSHHost {
 	return result
 }
 
+// searchTerm matches one space-separated search term. The term is compiled as
+// a case-insensitive regular expression; terms that are not valid regexes
+// (for example "web[") fall back to a literal, case-insensitive match.
+type searchTerm struct {
+	pattern *regexp.Regexp
+	literal string
+}
+
+func newSearchTerm(term string) searchTerm {
+	if re, err := regexp.Compile("(?i)" + term); err == nil {
+		return searchTerm{pattern: re}
+	}
+	return searchTerm{literal: strings.ToLower(term)}
+}
+
+func (t searchTerm) matches(value string) bool {
+	if t.pattern != nil {
+		return t.pattern.MatchString(value)
+	}
+	return strings.Contains(strings.ToLower(value), t.literal)
+}
+
 // filterHostsByWord filters hosts according to a single word
 func (m Model) filterHostsByWord(word string) []config.SSHHost {
 	var filtered []config.SSHHost
@@ -71,30 +94,30 @@ func (m Model) filterHostsByWord(word string) []config.SSHHost {
 	if word == "" {
 		filtered = m.hosts
 	} else {
-		word = strings.ToLower(word)
+		term := newSearchTerm(word)
 
 		for _, host := range m.hosts {
-			// Check the hostname
-			if strings.Contains(strings.ToLower(host.Name), word) {
+			// Check the host name
+			if term.matches(host.Name) {
 				filtered = append(filtered, host)
 				continue
 			}
 
 			// Check the hostname
-			if strings.Contains(strings.ToLower(host.Hostname), word) {
+			if term.matches(host.Hostname) {
 				filtered = append(filtered, host)
 				continue
 			}
 
 			// Check the user
-			if strings.Contains(strings.ToLower(host.User), word) {
+			if term.matches(host.User) {
 				filtered = append(filtered, host)
 				continue
 			}
 
 			// Check the tags
 			for _, tag := range host.Tags {
-				if strings.Contains(strings.ToLower(tag), word) {
+				if term.matches(tag) {
 					filtered = append(filtered, host)
 					break
 				}

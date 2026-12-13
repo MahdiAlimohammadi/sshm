@@ -76,7 +76,7 @@ func NewModel(hosts []config.SSHHost, configFile string, searchMode bool, curren
 
 	// Create the search input
 	ti := textinput.New()
-	ti.Placeholder = "Search hosts or tags..."
+	ti.Placeholder = "Search hosts/tags (regex ok)..."
 	ti.CharLimit = 50
 	ti.Width = 25
 	if searchMode {
@@ -84,10 +84,11 @@ func NewModel(hosts []config.SSHHost, configFile string, searchMode bool, curren
 	}
 
 	// Use dynamic column width calculation (will fallback to static if width not available)
-	nameWidth, hostnameWidth, tagsWidth, lastLoginWidth := m.calculateDynamicColumnWidths(sortedHosts)
+	markerWidth, nameWidth, hostnameWidth, tagsWidth, lastLoginWidth := m.calculateDynamicColumnWidths(sortedHosts)
 
 	// Create table columns
 	columns := []table.Column{
+		{Title: "", Width: markerWidth},
 		{Title: "Name", Width: nameWidth},
 		{Title: "Hostname", Width: hostnameWidth},
 		// {Title: "User", Width: 12},                  // Commented to save space
@@ -122,6 +123,7 @@ func NewModel(hosts []config.SSHHost, configFile string, searchMode bool, curren
 		}
 
 		rows = append(rows, table.Row{
+			selectionMarker(false),
 			statusIndicator + " " + host.Name,
 			host.Hostname,
 			// host.User,        // Commented to save space

@@ -43,6 +43,10 @@ func (m Model) View() string {
 		if m.fileSelectorForm != nil {
 			return m.fileSelectorForm.View()
 		}
+	case ViewTmux:
+		if m.tmuxForm != nil {
+			return m.tmuxForm.View()
+		}
 	case ViewList:
 		return m.renderListView()
 	}
@@ -94,6 +98,16 @@ func (m Model) renderListView() string {
 		components = append(components, hiddenBannerStyle.Render("  [showing hidden hosts — press H to hide]"))
 	}
 
+	// Add indicator when hosts are marked for a tmux session
+	if len(m.selectedHosts) > 0 {
+		selectionBannerStyle := lipgloss.NewStyle().
+			Foreground(lipgloss.Color(PrimaryColor)).
+			Bold(true)
+		components = append(components, selectionBannerStyle.Render(fmt.Sprintf(
+			"  [%d host(s) marked — t: open in tmux • Space: toggle • Ctrl+A: mark all • Ctrl+X: clear]",
+			len(m.selectedHosts))))
+	}
+
 	// Add the search bar with the appropriate style based on focus
 	searchPrompt := "Search (/ or Tab to focus): "
 	if m.searchMode {
@@ -115,9 +129,9 @@ func (m Model) renderListView() string {
 	// Add the help text
 	var helpText string
 	if !m.searchMode {
-		helpText = " ↑/↓: navigate • Enter: connect • Tab: search • i: info • h: help • q: quit"
+		helpText = " ↑/↓: navigate • Space: mark • Enter: connect • t: tmux • Tab: search • i: info • h: help • q: quit"
 	} else {
-		helpText = " ↑/↓: select • Enter: connect • Tab: table shortcuts • Esc: clear/quit"
+		helpText = " ↑/↓: select • Enter: connect • Ctrl+T: tmux • Tab: table shortcuts • Esc: clear/quit"
 	}
 	components = append(components, m.styles.HelpText.Render(helpText))
 

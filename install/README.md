@@ -68,6 +68,7 @@ chmod +x unix.sh
 3. **Downloads binary** - Downloads the appropriate binary for your system
 4. **Installs to /usr/local/bin** - Installs the binary with proper permissions
 5. **Verifies installation** - Checks that the installation was successful
+6. **Checks for tmux** - tmux is optional; the installer prints the right install command for your package manager if it is missing (tmux is only needed for multi-host sessions)
 
 ## Supported Platforms
 
@@ -78,6 +79,7 @@ chmod +x unix.sh
 
 - `curl` - for downloading
 - `tar` - for extracting archives
+- `tmux` (optional) - required only for opening several hosts in one tmux window with `t` in the TUI
 - `sudo` access - for installing to `/usr/local/bin`
 
 ## Uninstall

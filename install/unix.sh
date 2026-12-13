@@ -178,6 +178,41 @@ cleanup() {
     rm -f "sshm-tmp" "sshm-tmp.tar.gz" "sshm-${OS}-${ARCH}"
 }
 
+# tmux is optional: only the multi-host session feature needs it. Point the
+# user at the right package manager instead of installing it silently.
+checkTmux() {
+    if command -v tmux >/dev/null 2>&1; then
+        printf "${GREEN}tmux found: $(tmux -V 2>/dev/null)${NC}\n"
+        return
+    fi
+
+    printf "\n${YELLOW}Optional dependency missing: tmux${NC}\n"
+    printf "SSHM works without tmux, but multi-host sessions need it. Install with:\n"
+    case "$OS" in
+        darwin)
+            printf "  brew install tmux\n"
+            ;;
+        linux)
+            if command -v apt-get >/dev/null 2>&1; then
+                printf "  sudo apt install tmux\n"
+            fi
+            if command -v dnf >/dev/null 2>&1; then
+                printf "  sudo dnf install tmux\n"
+            fi
+            if command -v pacman >/dev/null 2>&1; then
+                printf "  sudo pacman -S tmux\n"
+            fi
+            if command -v apk >/dev/null 2>&1; then
+                printf "  sudo apk add tmux\n"
+            fi
+            ;;
+        *)
+            printf "  See https://github.com/tmux/tmux/wiki/Installing\n"
+            ;;
+    esac
+    printf "\n"
+}
+
 checkExisting() {
     if command -v sshm >/dev/null 2>&1; then
         CURRENT_VERSION=$(sshm --version 2>/dev/null | grep -o 'version.*' | cut -d' ' -f2 || echo "unknown")
@@ -245,6 +280,8 @@ main() {
     else
         printf "${RED}Warning: 'sshm' command not found in PATH. You may need to restart your terminal or add $INSTALL_DIR to your PATH.${NC}\n"
     fi
+
+    checkTmux
 }
 
 # Trap to cleanup on exit

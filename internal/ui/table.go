@@ -11,10 +11,12 @@ import (
 
 // calculateDynamicColumnWidths calculates optimal column widths based on terminal width
 // and content length, ensuring all content fits when possible
-func (m *Model) calculateDynamicColumnWidths(hosts []config.SSHHost) (int, int, int, int) {
+func (m *Model) calculateDynamicColumnWidths(hosts []config.SSHHost) (int, int, int, int, int) {
+	markerWidth := 4 // "[x] " selection marker
+
 	if m.width <= 0 {
 		// Fallback to static widths if terminal width is not available
-		return calculateNameColumnWidth(hosts), 25, calculateTagsColumnWidth(hosts), calculateLastLoginColumnWidth(hosts, m.historyManager)
+		return markerWidth, calculateNameColumnWidth(hosts), 25, calculateTagsColumnWidth(hosts), calculateLastLoginColumnWidth(hosts, m.historyManager)
 	}
 
 	// Calculate content lengths
@@ -65,14 +67,14 @@ func (m *Model) calculateDynamicColumnWidths(hosts []config.SSHHost) (int, int, 
 	maxLastLoginLength += 2
 
 	// Calculate available width (minus borders and separators)
-	// Table has borders (2 chars) + column separators (3 chars between 4 columns)
-	availableWidth := m.width - 5
+	// Table has borders (2 chars) + column separators (4 chars between 5 columns)
+	availableWidth := m.width - 6
 
-	totalNeededWidth := maxNameLength + maxHostnameLength + maxTagsLength + maxLastLoginLength
+	totalNeededWidth := markerWidth + maxNameLength + maxHostnameLength + maxTagsLength + maxLastLoginLength
 
 	if totalNeededWidth <= availableWidth {
 		// Everything fits perfectly
-		return maxNameLength, maxHostnameLength, maxTagsLength, maxLastLoginLength
+		return markerWidth, maxNameLength, maxHostnameLength, maxTagsLength, maxLastLoginLength
 	}
 
 	// Need to adjust widths - prioritize columns by importance
@@ -84,7 +86,7 @@ func (m *Model) calculateDynamicColumnWidths(hosts []config.SSHHost) (int, int, 
 	minLastLoginWidth := 12
 	minTagsWidth := 10
 
-	remainingWidth := availableWidth
+	remainingWidth := availableWidth - markerWidth
 
 	// Allocate minimum widths first
 	nameWidth := minNameWidth
@@ -118,7 +120,7 @@ func (m *Model) calculateDynamicColumnWidths(hosts []config.SSHHost) (int, int, 
 		}
 	}
 
-	return nameWidth, hostnameWidth, tagsWidth, lastLoginWidth
+	return markerWidth, nameWidth, hostnameWidth, tagsWidth, lastLoginWidth
 }
 
 // updateTableRows updates the table with filtered hosts
@@ -153,6 +155,7 @@ func (m *Model) updateTableRows() {
 		}
 
 		rows = append(rows, table.Row{
+			selectionMarker(m.isHostSelected(host.Name)),
 			statusIndicator + " " + host.Name,
 			host.Hostname,
 			// host.User,      // Commented to save space
@@ -228,7 +231,7 @@ func (m *Model) updateTableColumns() {
 	}
 
 	// Use dynamic column width calculation
-	nameWidth, hostnameWidth, tagsWidth, lastLoginWidth := m.calculateDynamicColumnWidths(hostsToShow)
+	markerWidth, nameWidth, hostnameWidth, tagsWidth, lastLoginWidth := m.calculateDynamicColumnWidths(hostsToShow)
 
 	// Create new columns with updated widths and sort indicators
 	nameTitle := "Name"
@@ -243,6 +246,7 @@ func (m *Model) updateTableColumns() {
 	}
 
 	columns := []table.Column{
+		{Title: "", Width: markerWidth},
 		{Title: nameTitle, Width: nameWidth},
 		{Title: "Hostname", Width: hostnameWidth},
 		// {Title: "User", Width: userWidth},      // Commented to save space

@@ -29,9 +29,10 @@ SSHM is a beautiful command-line tool that transforms how you manage and connect
 - **🎨 Beautiful TUI Interface** - Navigate your SSH hosts with an elegant, interactive terminal UI
 - **⚡ Quick Connect** - Connect to any host instantly through the TUI or the CLI with `sshm <host>`
 - **🔄 Port Forwarding** - Easy setup for Local, Remote, and Dynamic (SOCKS) forwarding with history persistence
+- **🧰 tmux Multi-Host Sessions** - Mark several hosts and open them side by side in one tmux window with the layout of your choice
 - **📝 Easy Management** - Add, edit, move, and manage SSH configurations seamlessly
 - **🏷️ Tag Support** - Organize your hosts with custom tags for better categorization; use the special `hidden` tag to exclude hosts from the list while keeping them connectable
-- **🔍 Smart Search** - Find hosts quickly with built-in filtering and search
+- **🔍 Smart Search** - Find hosts quickly with built-in filtering and case-insensitive regular expressions
 - **📝 Connectivity Status** - Color-coded SSH connectivity indicators, checked in the background when the TUI starts and on demand
 - **🔔 Smart Updates** - Automatic version checking with update notifications
 - **📈 Connection History** - Track your SSH connections with last login timestamps
@@ -88,6 +89,10 @@ Expand-Archive sshm-windows-amd64.zip -DestinationPath C:\tools\
 # Add C:\tools to your PATH environment variable
 ```
 
+The Unix installer also checks for `tmux`. It is optional: only the
+multi-host session feature needs it, and the installer prints the right
+install command for your package manager when it is missing.
+
 ## 📖 Usage
 
 ### Interactive Mode
@@ -99,7 +104,8 @@ sshm
 ```
 
 **Search (focused at startup):**
-- Type to filter hosts by name, hostname or tag
+- Type to filter hosts by name, hostname, user or tag
+- Search terms are case-insensitive regular expressions; a term that is not a valid regex (for example `web[`) is matched as plain text. Space-separated terms must all match: `^web- prod` finds production hosts whose name starts with `web-`.
 - `↑/↓` or `Ctrl+P/Ctrl+N` - Select a host without leaving the search
 - `Enter` - Connect to the selected host
 - `Esc` - Clear the search (quits when the search is empty)
@@ -107,6 +113,10 @@ sshm
 
 **Host table:**
 - `↑/↓` or `j/k` - Navigate hosts
+- `Space` - Mark/unmark the host for a tmux session
+- `Ctrl+A` - Mark every listed host
+- `Ctrl+X` - Clear all marks
+- `t` - Open the marked hosts in tmux (layout picker)
 - `Enter` - Connect to selected host
 - `a` - Add new host
 - `e` - Edit selected host
@@ -123,6 +133,42 @@ sshm
 - 🟡 **Connecting** - Currently checking host connectivity
 - 🔴 **Offline** - Host is unreachable or SSH connection failed
 - ⚫ **Unknown** - Connectivity status not yet determined
+
+### tmux Multi-Host Sessions
+
+SSHM can open several hosts at once in a single tmux window, which is handy
+for checking a web cluster or comparing logs on several servers:
+
+1. Search for a host, then press `Tab` to move to the table.
+2. Move with `↑/↓` and press `Space` to mark each host you want. The mark is
+   kept while you refine the search, so you can build a selection from
+   several searches. `Ctrl+A` marks every listed host and `Ctrl+X` clears the
+   marks.
+3. Press `t` (or `Ctrl+T` while the search is focused) to open the layout
+   picker.
+4. Choose a layout with `↑/↓` and press `Enter`. SSHM starts a tmux session
+   with one pane per host, connects each pane with `ssh` and attaches you to
+   it.
+
+Available layouts:
+
+| Layout | Result |
+| --- | --- |
+| `tiled` | even grid, best for many hosts |
+| `even-horizontal` | side-by-side columns |
+| `even-vertical` | stacked rows |
+| `main-horizontal` | first host on top, the others below |
+| `main-vertical` | first host on the left, the others on the right |
+
+The first marked host gets pane 0, so it becomes the main pane with the
+`main-*` layouts. Each pane border shows the host name. The tmux session is
+named after the first host (for example `sshm-web-1`) and gets a numeric suffix
+if that name is already taken.
+
+After you detach from tmux (`Ctrl+B`, then `d`), you are back in the SSHM list;
+re-attach later with `tmux attach -t sshm-web-1`. When SSHM itself runs inside
+a tmux pane, it switches that client to the new session instead of nesting a
+second client. tmux must be installed and available in your `PATH`.
 
 **Sorting & Filtering:**
 - `s` - Switch between sorting modes (name ↔ last login)
@@ -271,8 +317,13 @@ sshm move my-server
 # Move host with custom SSH config file (requires Include directives)
 sshm move my-server -c /path/to/custom/ssh_config
 
-# Search for hosts (interactive filter)
+# Search for hosts from the CLI (no query lists everything)
 sshm search
+
+# Search from the CLI (the query is a case-insensitive regex)
+sshm search '^web-[0-9]+$'
+sshm search --tags '^prod'
+sshm search --names 'server-(01|02)'
 
 # Print machine-readable info (JSON) for scripting
 sshm info prod-server

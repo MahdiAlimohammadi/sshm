@@ -90,16 +90,57 @@ func (m *Model) getPingStatusIndicator(hostName string) string {
 	}
 }
 
-// extractHostNameFromTableRow extracts the host name from the first column,
-// removing the ping status indicator
-func extractHostNameFromTableRow(firstColumn string) string {
-	// The first column format is: "🟢 hostname" or "⚫ hostname" etc.
-	// We need to remove the emoji and space to get just the hostname
-	parts := strings.Fields(firstColumn)
-	if len(parts) >= 2 {
-		// Return everything after the first part (the emoji)
-		return strings.Join(parts[1:], " ")
+// currentHostName returns the name of the host under the table cursor.
+func (m Model) currentHostName() (string, bool) {
+	hosts := m.filteredHosts
+	if hosts == nil {
+		hosts = m.hosts
 	}
-	// Fallback: if there's no space, return the whole string
-	return firstColumn
+	cursor := m.table.Cursor()
+	if cursor < 0 || cursor >= len(hosts) {
+		return "", false
+	}
+	return hosts[cursor].Name, true
+}
+
+// isHostSelected reports whether the host is marked for a tmux session.
+func (m *Model) isHostSelected(name string) bool {
+	for _, selected := range m.selectedHosts {
+		if selected == name {
+			return true
+		}
+	}
+	return false
+}
+
+// toggleHostSelection marks or unmarks a host, preserving selection order.
+func (m *Model) toggleHostSelection(name string) {
+	for i, selected := range m.selectedHosts {
+		if selected == name {
+			m.selectedHosts = append(m.selectedHosts[:i], m.selectedHosts[i+1:]...)
+			return
+		}
+	}
+	m.selectedHosts = append(m.selectedHosts, name)
+}
+
+// selectAllFilteredHosts marks every host currently listed.
+func (m *Model) selectAllFilteredHosts() {
+	hosts := m.filteredHosts
+	if hosts == nil {
+		hosts = m.hosts
+	}
+	for _, host := range hosts {
+		if !m.isHostSelected(host.Name) {
+			m.selectedHosts = append(m.selectedHosts, host.Name)
+		}
+	}
+}
+
+// selectionMarker is the checkbox shown in the first table column.
+func selectionMarker(selected bool) string {
+	if selected {
+		return "[x]"
+	}
+	return "[ ]"
 }

@@ -8,6 +8,7 @@ import (
 
 	"github.com/Gu1llaum-3/sshm/internal/config"
 	"github.com/Gu1llaum-3/sshm/internal/connectivity"
+	"github.com/Gu1llaum-3/sshm/internal/tmux"
 	"github.com/Gu1llaum-3/sshm/internal/version"
 
 	"github.com/charmbracelet/bubbles/textinput"
@@ -20,6 +21,7 @@ type (
 	versionCheckMsg *version.UpdateInfo
 	versionErrorMsg error
 	errorMsg        string
+	tmuxDoneMsg     struct{ err error }
 )
 
 // startPingAllCmd creates a command to ping all hosts concurrently
@@ -139,6 +141,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.fileSelectorForm.width = m.width
 			m.fileSelectorForm.height = m.height
 			m.fileSelectorForm.styles = m.styles
+		}
+		if m.tmuxForm != nil {
+			m.tmuxForm.width = m.width
+			m.tmuxForm.height = m.height
+			m.tmuxForm.styles = m.styles
 		}
 		return m, nil
 
@@ -390,6 +397,58 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.table.Focus()
 		return m, nil
 
+	case tmuxSubmitMsg:
+		if len(msg.hosts) == 0 {
+			m.viewMode = ViewList
+			m.tmuxForm = nil
+			if m.searchMode {
+				m.searchInput.Focus()
+			} else {
+				m.table.Focus()
+			}
+			return m, nil
+		}
+
+		// Record the connections in history before attaching.
+		if m.historyManager != nil {
+			for _, host := range msg.hosts {
+				if err := m.historyManager.RecordConnection(host); err != nil {
+					fmt.Printf("Warning: Could not record connection history for %s: %v\n", host, err)
+				}
+			}
+		}
+
+		session := tmux.UniqueSessionName(tmux.BaseSessionName(msg.hosts))
+		tmuxCmd := tmux.Command(msg.hosts, msg.layout, session, m.configFile)
+
+		m.tmuxForm = nil
+		m.viewMode = ViewList
+		m.focusTable()
+
+		return m, tea.ExecProcess(tmuxCmd, func(err error) tea.Msg {
+			return tmuxDoneMsg{err: err}
+		})
+
+	case tmuxDoneMsg:
+		// Back from tmux: keep the marks when it failed so the user can retry.
+		if msg.err != nil {
+			return m, m.flashError(fmt.Sprintf("tmux: %v", msg.err))
+		}
+		m.selectedHosts = nil
+		m.updateTableRows()
+		return m, nil
+
+	case tmuxCancelMsg:
+		// Cancel: return to list view, back to the search when it was open
+		m.viewMode = ViewList
+		m.tmuxForm = nil
+		if m.searchMode {
+			m.searchInput.Focus()
+		} else {
+			m.table.Focus()
+		}
+		return m, nil
+
 	case tea.KeyMsg:
 		// Handle view-specific key presses
 		switch m.viewMode {
@@ -440,6 +499,13 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				var newForm *fileSelectorModel
 				newForm, cmd = m.fileSelectorForm.Update(msg)
 				m.fileSelectorForm = newForm
+				return m, cmd
+			}
+		case ViewTmux:
+			if m.tmuxForm != nil {
+				var newForm *tmuxFormModel
+				newForm, cmd = m.tmuxForm.Update(msg)
+				m.tmuxForm = newForm
 				return m, cmd
 			}
 		case ViewList:
@@ -559,12 +625,40 @@ func (m Model) handleListViewKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		} else if cmd := m.connectToSelectedHost(); cmd != nil {
 			return m, cmd
 		}
+	case " ":
+		if !m.searchMode && !m.deleteMode {
+			// Mark/unmark the selected host for a tmux session
+			if name, ok := m.currentHostName(); ok {
+				m.toggleHostSelection(name)
+				m.updateTableRows()
+			}
+			return m, nil
+		}
+	case "ctrl+a":
+		if !m.searchMode && !m.deleteMode {
+			// Mark every listed host
+			m.selectAllFilteredHosts()
+			m.updateTableRows()
+			return m, nil
+		}
+	case "ctrl+x":
+		if !m.searchMode && !m.deleteMode {
+			// Clear all marks
+			m.selectedHosts = nil
+			m.updateTableRows()
+			return m, nil
+		}
+	case "t":
+		if !m.searchMode && !m.deleteMode {
+			return m.openTmuxForm()
+		}
+	case "ctrl+t":
+		// Also reachable while typing a search
+		return m.openTmuxForm()
 	case "e":
 		if !m.searchMode && !m.deleteMode {
 			// Edit the selected host
-			selected := m.table.SelectedRow()
-			if len(selected) > 0 {
-				hostName := extractHostNameFromTableRow(selected[0]) // Extract hostname from first column
+			if hostName, ok := m.currentHostName(); ok {
 				editForm, err := NewEditForm(hostName, m.styles, m.width, m.height, m.configFile)
 				if err != nil {
 					// Handle error - could show in UI
@@ -578,9 +672,7 @@ func (m Model) handleListViewKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "m":
 		if !m.searchMode && !m.deleteMode {
 			// Move the selected host to another config file
-			selected := m.table.SelectedRow()
-			if len(selected) > 0 {
-				hostName := extractHostNameFromTableRow(selected[0]) // Extract hostname from first column
+			if hostName, ok := m.currentHostName(); ok {
 				moveForm, err := NewMoveForm(hostName, m.styles, m.width, m.height, m.configFile)
 				if err != nil {
 					// Show error message to user
@@ -599,9 +691,7 @@ func (m Model) handleListViewKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "i":
 		if !m.searchMode && !m.deleteMode {
 			// Show info for the selected host
-			selected := m.table.SelectedRow()
-			if len(selected) > 0 {
-				hostName := extractHostNameFromTableRow(selected[0]) // Extract hostname from first column
+			if hostName, ok := m.currentHostName(); ok {
 				infoForm, err := NewInfoForm(hostName, m.styles, m.width, m.height, m.configFile)
 				if err != nil {
 					// Handle error - could show in UI
@@ -672,9 +762,7 @@ func (m Model) handleListViewKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "f":
 		if !m.searchMode && !m.deleteMode {
 			// Port forwarding for the selected host
-			selected := m.table.SelectedRow()
-			if len(selected) > 0 {
-				hostName := extractHostNameFromTableRow(selected[0]) // Extract hostname from first column
+			if hostName, ok := m.currentHostName(); ok {
 				m.portForwardForm = NewPortForwardForm(hostName, m.styles, m.width, m.height, m.configFile, m.historyManager)
 				m.viewMode = ViewPortForward
 				return m, textinput.Blink
@@ -785,14 +873,46 @@ func (m *Model) focusTable() {
 	m.table.Focus()
 }
 
+// flashError shows a temporary error banner in the list view.
+func (m *Model) flashError(message string) tea.Cmd {
+	m.errorMessage = message
+	m.showingError = true
+	return func() tea.Msg {
+		time.Sleep(3 * time.Second)
+		return errorMsg("clear")
+	}
+}
+
+// openTmuxForm opens the layout picker for the marked hosts, falling back to
+// the host under the cursor when nothing is marked.
+func (m Model) openTmuxForm() (tea.Model, tea.Cmd) {
+	if m.deleteMode {
+		return m, nil
+	}
+	if !tmux.Available() {
+		return m, m.flashError("tmux was not found in PATH; install tmux to use multi-host sessions.")
+	}
+	hosts := append([]string(nil), m.selectedHosts...)
+	if len(hosts) == 0 {
+		if name, ok := m.currentHostName(); ok {
+			hosts = []string{name}
+		}
+	}
+	if len(hosts) == 0 {
+		return m, m.flashError("No host to open in tmux.")
+	}
+	m.tmuxForm = NewTmuxForm(hosts, m.styles, m.width, m.height)
+	m.viewMode = ViewTmux
+	return m, nil
+}
+
 // connectToSelectedHost records the selected host in the history and returns
 // the command that runs ssh on it, or nil when no host is selected
 func (m Model) connectToSelectedHost() tea.Cmd {
-	selected := m.table.SelectedRow()
-	if len(selected) == 0 {
+	hostName, ok := m.currentHostName()
+	if !ok {
 		return nil
 	}
-	hostName := extractHostNameFromTableRow(selected[0]) // Extract hostname from first column
 
 	// Record the connection in history
 	if m.historyManager != nil {

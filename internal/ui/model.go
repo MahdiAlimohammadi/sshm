@@ -42,6 +42,7 @@ const (
 	ViewPortForward
 	ViewHelp
 	ViewFileSelector
+	ViewTmux
 )
 
 // PortForwardType defines the type of port forwarding
@@ -80,7 +81,8 @@ type Model struct {
 	historyManager *history.HistoryManager
 	pingManager    *connectivity.PingManager
 	sortMode       SortMode
-	configFile     string // Path to the SSH config file
+	configFile     string   // Path to the SSH config file
+	selectedHosts  []string // hosts marked for a multi-host tmux session, in selection order
 
 	// Application configuration
 	appConfig *config.AppConfig
@@ -98,6 +100,7 @@ type Model struct {
 	portForwardForm  *portForwardModel
 	helpForm         *helpModel
 	fileSelectorForm *fileSelectorModel
+	tmuxForm         *tmuxFormModel
 
 	// Terminal size and styles
 	width  int
