@@ -8,6 +8,15 @@ OS=""
 ARCH=""
 FORCE_INSTALL="${FORCE_INSTALL:-false}"
 SSHM_VERSION="${SSHM_VERSION:-latest}"
+FROM_SOURCE="${SSHM_FROM_SOURCE:-${FROM_SOURCE:-false}}"
+
+# Resolve the directory containing this script so --from-source can build the
+# checkout it lives in. When the script is piped from curl, BASH_SOURCE is not
+# a real file and source installation is unavailable.
+SCRIPT_DIR=""
+if [ -n "${BASH_SOURCE[0]:-}" ] && [ -f "${BASH_SOURCE[0]}" ]; then
+    SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+fi
 
 RED='\033[0;31m'
 PURPLE='\033[0;35m'
@@ -22,11 +31,13 @@ usage() {
     printf "  Specific version:            ${GREEN}SSHM_VERSION=v1.8.0 bash install.sh${NC}\n"
     printf "  Beta/pre-release:            ${GREEN}SSHM_VERSION=v1.8.1-beta bash install.sh${NC}\n"
     printf "  Force install:               ${GREEN}FORCE_INSTALL=true bash install.sh${NC}\n"
-    printf "  Custom install directory:    ${GREEN}INSTALL_DIR=/opt/bin bash install.sh${NC}\n\n"
+    printf "  Custom install directory:    ${GREEN}INSTALL_DIR=/opt/bin bash install.sh${NC}\n"
+    printf "  Build this checkout:         ${GREEN}bash install.sh --from-source${NC}\n\n"
     printf "Environment variables:\n"
-    printf "  SSHM_VERSION    - Version to install (default: latest)\n"
-    printf "  FORCE_INSTALL   - Skip confirmation prompts (default: false)\n"
-    printf "  INSTALL_DIR     - Installation directory (default: /usr/local/bin)\n\n"
+    printf "  SSHM_VERSION     - Version to install (default: latest)\n"
+    printf "  FORCE_INSTALL    - Skip confirmation prompts (default: false)\n"
+    printf "  INSTALL_DIR      - Installation directory (default: /usr/local/bin)\n"
+    printf "  SSHM_FROM_SOURCE - Build the local checkout instead of downloading (default: false)\n\n"
 }
 
 setSystem() {
@@ -77,6 +88,47 @@ getLatestVersion() {
         LATEST_VERSION="$SSHM_VERSION"
     fi
     printf "${GREEN}Installing version: $LATEST_VERSION${NC}\n"
+}
+
+# isLocalCheckout reports whether the script is inside a cloned source tree.
+isLocalCheckout() {
+    [ -n "$SCRIPT_DIR" ] && [ -f "$SCRIPT_DIR/../go.mod" ]
+}
+
+# buildFromSource builds the checkout containing install/unix.sh and prepares
+# it as "sshm-tmp", the file install() expects. This is how a development
+# branch can be installed without publishing a release.
+buildFromSource() {
+    if ! isLocalCheckout; then
+        printf "${RED}--from-source requires the script to run from the SSHM checkout (install/unix.sh)${NC}\n"
+        exit 1
+    fi
+
+    local repo_dir
+    repo_dir=$(cd "$SCRIPT_DIR/.." && pwd)
+
+    if ! command -v go >/dev/null 2>&1; then
+        printf "${RED}Go is required for --from-source. Install Go 1.27+ and try again.${NC}\n"
+        exit 1
+    fi
+
+    LATEST_VERSION="$SSHM_VERSION"
+    if [ "$LATEST_VERSION" = "latest" ]; then
+        if command -v git >/dev/null 2>&1 && git -C "$repo_dir" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+            LATEST_VERSION=$(git -C "$repo_dir" describe --tags --always --dirty 2>/dev/null || echo "dev")
+        else
+            LATEST_VERSION="dev"
+        fi
+    fi
+
+    printf "${YELLOW}Building $LATEST_VERSION from $repo_dir...${NC}\n"
+    local build_dir="$PWD"
+    ( cd "$repo_dir" && go build -ldflags="-s -w -X github.com/Gu1llaum-3/sshm/cmd.AppVersion=$LATEST_VERSION" -o "$build_dir/sshm-tmp" . )
+    if [ $? -ne 0 ] || [ ! -f "$build_dir/sshm-tmp" ]; then
+        printf "${RED}Failed to build SSHM from source${NC}\n"
+        exit 1
+    fi
+    printf "${GREEN}Built version: $LATEST_VERSION${NC}\n"
 }
 
 downloadBinary() {
@@ -246,26 +298,51 @@ checkExisting() {
 }
 
 main() {
-    # Check for help argument
-    if [ "$1" = "-h" ] || [ "$1" = "--help" ] || [ "$1" = "help" ]; then
-        usage
-        exit 0
-    fi
-    
+    # Parse the optional arguments. The one-line installer is still plain
+    # "bash install.sh"; --from-source is only for local development builds.
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            -h|--help|help)
+                usage
+                exit 0
+                ;;
+            --from-source)
+                FROM_SOURCE="true"
+                ;;
+            *)
+                printf "${RED}Unknown option: $1${NC}\n\n"
+                usage
+                exit 1
+                ;;
+        esac
+        shift
+    done
+
     printf "${PURPLE}Installing SSHM - SSH Connection Manager${NC}\n\n"
     
     # Set up system detection
     setSystem
     printf "${GREEN}Detected system: $OS ($ARCH)${NC}\n"
-    
-    # Get and validate version FIRST (this can fail early)
-    getLatestVersion
-    
-    # Check if already installed (this might prompt user)
-    checkExisting
-    
-    # Download and install
-    downloadBinary
+
+    if [ "$FROM_SOURCE" = "true" ]; then
+        # Check if already installed (this might prompt user)
+        checkExisting
+        buildFromSource
+    else
+        # Get and validate version FIRST (this can fail early)
+        getLatestVersion
+
+        if isLocalCheckout; then
+            printf "${YELLOW}Tip: run 'bash install/unix.sh --from-source' to build this checkout instead of downloading the latest release.${NC}\n"
+        fi
+
+        # Check if already installed (this might prompt user)
+        checkExisting
+
+        # Download and install
+        downloadBinary
+    fi
+
     install
     cleanup
     

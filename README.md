@@ -93,6 +93,16 @@ The Unix installer also checks for `tmux`. It is optional: only the
 multi-host session feature needs it, and the installer prints the right
 install command for your package manager when it is missing.
 
+To install the code from a cloned checkout instead of the latest release —
+for example to test an unreleased branch — run the installer from the
+repository with `--from-source`:
+
+```bash
+bash install/unix.sh --from-source
+```
+
+This builds the current branch and requires Go 1.27+.
+
 ## 📖 Usage
 
 ### Interactive Mode
