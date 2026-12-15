@@ -4,6 +4,7 @@ import (
 	"github.com/Gu1llaum-3/sshm/internal/config"
 	"github.com/Gu1llaum-3/sshm/internal/connectivity"
 	"github.com/Gu1llaum-3/sshm/internal/history"
+	"github.com/Gu1llaum-3/sshm/internal/tmux"
 	"github.com/Gu1llaum-3/sshm/internal/version"
 
 	"github.com/charmbracelet/bubbles/table"
@@ -43,6 +44,7 @@ const (
 	ViewHelp
 	ViewFileSelector
 	ViewTmux
+	ViewRecent
 )
 
 // PortForwardType defines the type of port forwarding
@@ -81,8 +83,9 @@ type Model struct {
 	historyManager *history.HistoryManager
 	pingManager    *connectivity.PingManager
 	sortMode       SortMode
-	configFile     string   // Path to the SSH config file
-	selectedHosts  []string // hosts marked for a multi-host tmux session, in selection order
+	configFile     string            // Path to the SSH config file
+	selectedHosts  []string          // hosts marked for a multi-host tmux session, in selection order
+	recentStore    *tmux.RecentStore // remembered multi-host tmux sessions
 
 	// Application configuration
 	appConfig *config.AppConfig
@@ -101,6 +104,7 @@ type Model struct {
 	helpForm         *helpModel
 	fileSelectorForm *fileSelectorModel
 	tmuxForm         *tmuxFormModel
+	recentForm       *recentFormModel
 
 	// Terminal size and styles
 	width  int

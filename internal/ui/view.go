@@ -47,6 +47,10 @@ func (m Model) View() string {
 		if m.tmuxForm != nil {
 			return m.tmuxForm.View()
 		}
+	case ViewRecent:
+		if m.recentForm != nil {
+			return m.recentForm.View()
+		}
 	case ViewList:
 		return m.renderListView()
 	}
@@ -129,7 +133,7 @@ func (m Model) renderListView() string {
 	// Add the help text
 	var helpText string
 	if !m.searchMode {
-		helpText = " ↑/↓: navigate • Space: mark • Enter: connect • t: tmux • Tab: search • i: info • h: help • q: quit"
+		helpText = " ↑/↓: navigate • Space: mark • Enter: connect • t: tmux • R: recent • Tab: search • i: info • h: help • q: quit"
 	} else {
 		helpText = " ↑/↓: select • Enter: connect • Ctrl+T: tmux • Tab: table shortcuts • Esc: clear/quit"
 	}

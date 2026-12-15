@@ -8,6 +8,7 @@ import (
 	"github.com/Gu1llaum-3/sshm/internal/config"
 	"github.com/Gu1llaum-3/sshm/internal/connectivity"
 	"github.com/Gu1llaum-3/sshm/internal/history"
+	"github.com/Gu1llaum-3/sshm/internal/tmux"
 
 	"github.com/charmbracelet/bubbles/table"
 	"github.com/charmbracelet/bubbles/textinput"
@@ -44,6 +45,13 @@ func NewModel(hosts []config.SSHHost, configFile string, searchMode bool, curren
 		historyManager = nil
 	}
 
+	// Initialize the recent tmux sessions store
+	recentStore, err := tmux.NewRecentStore(appConfig.RecentTmuxSessionLimit())
+	if err != nil {
+		fmt.Printf("Warning: Could not load recent tmux sessions: %v\n", err)
+		recentStore = nil
+	}
+
 	// Create initial styles (will be updated on first WindowSizeMsg)
 	styles := NewStyles(80) // Default width
 
@@ -57,6 +65,7 @@ func NewModel(hosts []config.SSHHost, configFile string, searchMode bool, curren
 		pingManager:    pingManager,
 		sortMode:       SortByName,
 		configFile:     configFile,
+		recentStore:    recentStore,
 		currentVersion: currentVersion,
 		appConfig:      appConfig,
 		styles:         styles,

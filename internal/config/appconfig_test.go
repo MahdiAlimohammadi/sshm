@@ -243,3 +243,19 @@ func TestSaveAndLoadAppConfigIntegration(t *testing.T) {
 		t.Error("IsUpdateCheckEnabled should return false when CheckForUpdates is false")
 	}
 }
+func intPtr(v int) *int { return &v }
+
+func TestRecentTmuxSessionLimit(t *testing.T) {
+	if got := (&AppConfig{}).RecentTmuxSessionLimit(); got != DefaultRecentTmuxSessions {
+		t.Errorf("default RecentTmuxSessionLimit() = %d, want %d", got, DefaultRecentTmuxSessions)
+	}
+	if got := (&AppConfig{RecentTmuxSessions: intPtr(3)}).RecentTmuxSessionLimit(); got != 3 {
+		t.Errorf("RecentTmuxSessionLimit() = %d, want 3", got)
+	}
+	if got := (&AppConfig{RecentTmuxSessions: intPtr(0)}).RecentTmuxSessionLimit(); got != 0 {
+		t.Errorf("RecentTmuxSessionLimit() = %d, want 0", got)
+	}
+	if got := (&AppConfig{RecentTmuxSessions: intPtr(-5)}).RecentTmuxSessionLimit(); got != 0 {
+		t.Errorf("negative RecentTmuxSessionLimit() = %d, want 0", got)
+	}
+}

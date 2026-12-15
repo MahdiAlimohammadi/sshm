@@ -127,6 +127,7 @@ sshm
 - `Ctrl+A` - Mark every listed host
 - `Ctrl+X` - Clear all marks
 - `t` - Open the marked hosts in tmux (layout picker)
+- `R` - Reopen one of the recent tmux sessions
 - `Enter` - Connect to selected host
 - `a` - Add new host
 - `e` - Edit selected host
@@ -185,6 +186,13 @@ After you detach from tmux (`Ctrl+B`, then `d`), you are back in the SSHM list;
 re-attach later with `tmux attach -t sshm-web-1`. When SSHM itself runs inside
 a tmux pane, it switches that client to the new session instead of nesting a
 second client. tmux must be installed and available in your `PATH`.
+
+SSHM remembers the last **10** tmux sessions you create (hosts, layout and
+session name). Press `R` from the host table to open the recent sessions
+picker, choose an entry with `↑/↓` and press `Enter` to reopen it. The list is
+stored in `~/.config/sshm/recent_tmux_sessions.json`. Change the number of
+remembered sessions with `recent_tmux_sessions` in `config.json` (set it to `0`
+to disable the list).
 
 **Sorting & Filtering:**
 - `s` - Switch between sorting modes (name ↔ last login)
@@ -767,6 +775,7 @@ SSHM supports a configuration file to customize its behavior, including key bind
   "check_for_updates": false,
   "focus_search_on_start": false,
   "ping_on_start": false,
+  "recent_tmux_sessions": 10,
   "key_bindings": {
     "quit_keys": ["q", "ctrl+c"],
     "disable_esc_quit": true
@@ -778,6 +787,7 @@ SSHM supports a configuration file to customize its behavior, including key bind
 - **check_for_updates**: Boolean to enable or disable the automatic update check at startup. Default: `true`. Set to `false` on air-gapped or offline machines to avoid connection delays.
 - **focus_search_on_start**: Boolean to choose where the focus is when the TUI starts. Default: `true` (the search bar). Set to `false` to start on the host table; the `-s` / `--search` flag still starts on the search bar.
 - **ping_on_start**: Boolean to check the status of every visible host when the TUI starts. Default: `true`. Set to `false` to check only when you press `p` (for example with many hosts, or hosts behind a slow ProxyJump).
+- **recent_tmux_sessions**: Integer number of multi-host tmux sessions remembered for the `R` recent-sessions picker. Default: `10`. Set to `0` to disable remembering sessions.
 - **quit_keys**: Array of keys that will quit the application. Default: `["q", "ctrl+c"]`
 - **disable_esc_quit**: Boolean flag to disable ESC key from quitting the application. Default: `false`
 

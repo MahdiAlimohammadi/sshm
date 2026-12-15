@@ -147,6 +147,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.tmuxForm.height = m.height
 			m.tmuxForm.styles = m.styles
 		}
+		if m.recentForm != nil {
+			m.recentForm.width = m.width
+			m.recentForm.height = m.height
+			m.recentForm.styles = m.styles
+		}
 		return m, nil
 
 	case pingResultMsg:
@@ -401,6 +406,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if len(msg.hosts) == 0 {
 			m.viewMode = ViewList
 			m.tmuxForm = nil
+			m.recentForm = nil
 			if m.searchMode {
 				m.searchInput.Focus()
 			} else {
@@ -418,10 +424,23 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 
-		session := tmux.UniqueSessionName(tmux.SessionName(msg.hosts, msg.sessionName))
+		baseName := tmux.SessionName(msg.hosts, msg.sessionName)
+		session := tmux.UniqueSessionName(baseName)
+		if m.recentStore != nil {
+			// Save the base name so reopening reuses the same name and gets a
+			// fresh suffix only when the previous tmux session is still alive.
+			if err := m.recentStore.Add(tmux.RecentSession{
+				Name:   baseName,
+				Hosts:  msg.hosts,
+				Layout: msg.layout,
+			}); err != nil {
+				fmt.Printf("Warning: Could not remember tmux session: %v\n", err)
+			}
+		}
 		tmuxCmd := tmux.Command(msg.hosts, msg.layout, session, m.configFile)
 
 		m.tmuxForm = nil
+		m.recentForm = nil
 		m.viewMode = ViewList
 		m.focusTable()
 
@@ -442,6 +461,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// Cancel: return to list view, back to the search when it was open
 		m.viewMode = ViewList
 		m.tmuxForm = nil
+		m.recentForm = nil
 		if m.searchMode {
 			m.searchInput.Focus()
 		} else {
@@ -506,6 +526,13 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				var newForm *tmuxFormModel
 				newForm, cmd = m.tmuxForm.Update(msg)
 				m.tmuxForm = newForm
+				return m, cmd
+			}
+		case ViewRecent:
+			if m.recentForm != nil {
+				var newForm *recentFormModel
+				newForm, cmd = m.recentForm.Update(msg)
+				m.recentForm = newForm
 				return m, cmd
 			}
 		case ViewList:
@@ -651,6 +678,10 @@ func (m Model) handleListViewKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "t":
 		if !m.searchMode && !m.deleteMode {
 			return m.openTmuxForm()
+		}
+	case "R":
+		if !m.searchMode && !m.deleteMode {
+			return m.openRecentSessions()
 		}
 	case "ctrl+t":
 		// Also reachable while typing a search
@@ -904,6 +935,19 @@ func (m Model) openTmuxForm() (tea.Model, tea.Cmd) {
 	m.tmuxForm = NewTmuxForm(hosts, m.styles, m.width, m.height)
 	m.viewMode = ViewTmux
 	return m, m.tmuxForm.Init()
+}
+
+// openRecentSessions opens the picker of remembered multi-host tmux sessions.
+func (m Model) openRecentSessions() (tea.Model, tea.Cmd) {
+	if !tmux.Available() {
+		return m, m.flashError("tmux was not found in PATH; install tmux to use multi-host sessions.")
+	}
+	if m.recentStore == nil {
+		return m, m.flashError("Recent tmux sessions are not available.")
+	}
+	m.recentForm = NewRecentForm(m.recentStore.List(), m.styles, m.width, m.height)
+	m.viewMode = ViewRecent
+	return m, nil
 }
 
 // connectToSelectedHost records the selected host in the history and returns
