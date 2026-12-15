@@ -95,6 +95,34 @@ func TestBaseSessionName(t *testing.T) {
 	}
 }
 
+func TestSessionName(t *testing.T) {
+	cases := []struct {
+		hosts     []string
+		requested string
+		want      string
+	}{
+		{[]string{"web-1"}, "", "sshm-web-1"},
+		{[]string{"web-1"}, "   ", "sshm-web-1"},
+		{[]string{"web-1"}, "prod cluster", "prod-cluster"},
+		{[]string{"web-1"}, "a.b:c", "a-b-c"},
+		{[]string{"web-1"}, "--prod--", "prod"},
+		{[]string{"web-1"}, "!!!", "sshm-web-1"},
+		{nil, "custom", "custom"},
+	}
+	for _, tc := range cases {
+		if got := SessionName(tc.hosts, tc.requested); got != tc.want {
+			t.Errorf("SessionName(%q, %q) = %q, want %q", tc.hosts, tc.requested, got, tc.want)
+		}
+	}
+}
+
+func TestSessionNameIsTruncated(t *testing.T) {
+	got := SessionName([]string{"web-1"}, strings.Repeat("a", 100))
+	if len(got) != 60 {
+		t.Errorf("len(SessionName(long)) = %d, want 60", len(got))
+	}
+}
+
 func TestLayoutsAreDistinct(t *testing.T) {
 	seen := map[Layout]bool{}
 	for _, info := range Layouts {

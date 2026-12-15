@@ -59,12 +59,31 @@ func InsideTmux() bool {
 func BaseSessionName(hosts []string) string {
 	name := "sshm"
 	if len(hosts) > 0 && hosts[0] != "" {
-		name += "-" + sanitizeSessionName(hosts[0])
+		if cleaned := sanitizeSessionName(hosts[0]); cleaned != "" {
+			name += "-" + cleaned
+		}
 	}
 	if len(name) > 60 {
 		name = name[:60]
 	}
 	return name
+}
+
+// SessionName returns the base name to use: the user-provided name when it is
+// not empty, otherwise the name derived from the hosts. Invalid characters are
+// replaced with dashes by sanitizeSessionName.
+func SessionName(hosts []string, requested string) string {
+	requested = strings.TrimSpace(requested)
+	if requested == "" {
+		return BaseSessionName(hosts)
+	}
+	if cleaned := sanitizeSessionName(requested); cleaned != "" {
+		if len(cleaned) > 60 {
+			cleaned = cleaned[:60]
+		}
+		return cleaned
+	}
+	return BaseSessionName(hosts)
 }
 
 // sanitizeSessionName keeps the characters tmux accepts in a session name.
@@ -79,11 +98,7 @@ func sanitizeSessionName(name string) string {
 			b.WriteRune('-')
 		}
 	}
-	cleaned := strings.Trim(b.String(), "-")
-	if cleaned == "" {
-		return "host"
-	}
-	return cleaned
+	return strings.Trim(b.String(), "-")
 }
 
 // UniqueSessionName returns base when no tmux session uses it, otherwise the

@@ -418,7 +418,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 
-		session := tmux.UniqueSessionName(tmux.BaseSessionName(msg.hosts))
+		session := tmux.UniqueSessionName(tmux.SessionName(msg.hosts, msg.sessionName))
 		tmuxCmd := tmux.Command(msg.hosts, msg.layout, session, m.configFile)
 
 		m.tmuxForm = nil
@@ -903,7 +903,7 @@ func (m Model) openTmuxForm() (tea.Model, tea.Cmd) {
 	}
 	m.tmuxForm = NewTmuxForm(hosts, m.styles, m.width, m.height)
 	m.viewMode = ViewTmux
-	return m, nil
+	return m, m.tmuxForm.Init()
 }
 
 // connectToSelectedHost records the selected host in the history and returns

@@ -156,7 +156,11 @@ for checking a web cluster or comparing logs on several servers:
    marks.
 3. Press `t` (or `Ctrl+T` while the search is focused) to open the layout
    picker.
-4. Choose a layout with `↑/↓` and press `Enter`. SSHM starts a tmux session
+4. Optionally type a session name. The name field is focused first and shows
+   the automatic name (`sshm-<first-host>`) as a placeholder, so leaving it
+   empty keeps that name. Press `Tab` to move between the name field and the
+   layout list.
+5. Choose a layout with `↑/↓` and press `Enter`. SSHM starts a tmux session
    with one pane per host, connects each pane with `ssh` and attaches you to
    it.
 
@@ -171,9 +175,11 @@ Available layouts:
 | `main-vertical` | first host on the left, the others on the right |
 
 The first marked host gets pane 0, so it becomes the main pane with the
-`main-*` layouts. Each pane border shows the host name. The tmux session is
-named after the first host (for example `sshm-web-1`) and gets a numeric suffix
-if that name is already taken.
+`main-*` layouts. Each pane border shows the host name. The tmux session uses
+the name you typed, or `sshm-<first-host>` (for example `sshm-web-1`) when the
+field is left empty. Characters tmux does not accept in session names are
+replaced with dashes, and a numeric suffix is added if the name is already
+taken.
 
 After you detach from tmux (`Ctrl+B`, then `d`), you are back in the SSHM list;
 re-attach later with `tmux attach -t sshm-web-1`. When SSHM itself runs inside

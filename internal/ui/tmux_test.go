@@ -79,6 +79,46 @@ func TestTMuxFormSubmitsChosenLayout(t *testing.T) {
 	if len(msg.hosts) != 2 || msg.hosts[0] != "web-1" {
 		t.Errorf("hosts = %v, want [web-1 web-2]", msg.hosts)
 	}
+	if msg.sessionName != "" {
+		t.Errorf("sessionName = %q, want empty when the name is skipped", msg.sessionName)
+	}
+}
+
+func TestTMuxFormAcceptsTypedSessionName(t *testing.T) {
+	form := NewTmuxForm([]string{"web-1", "web-2"}, NewStyles(80), 80, 24)
+	if !form.nameFocused {
+		t.Fatal("name input should be focused by default")
+	}
+	for _, r := range "prod cluster" {
+		form, _ = form.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+	}
+	if form.cursor != 0 {
+		t.Errorf("typing changed the layout cursor to %d", form.cursor)
+	}
+	_, cmd := form.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	msg, ok := cmd().(tmuxSubmitMsg)
+	if !ok {
+		t.Fatalf("command returned %T, want tmuxSubmitMsg", cmd())
+	}
+	if msg.sessionName != "prod cluster" {
+		t.Errorf("sessionName = %q, want %q", msg.sessionName, "prod cluster")
+	}
+}
+
+func TestTMuxFormTabSwitchesToLayoutKeys(t *testing.T) {
+	form := NewTmuxForm([]string{"web-1"}, NewStyles(80), 80, 24)
+	form, _ = form.Update(tea.KeyMsg{Type: tea.KeyTab})
+	if form.nameFocused {
+		t.Fatal("Tab should move focus to the layout list")
+	}
+	form, _ = form.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'j'}})
+	if form.cursor != 1 {
+		t.Errorf("cursor = %d, want 1 after j in the layout list", form.cursor)
+	}
+	form, _ = form.Update(tea.KeyMsg{Type: tea.KeyTab})
+	if !form.nameFocused {
+		t.Error("Tab should move focus back to the name input")
+	}
 }
 
 func TestTMuxFormRequiresHosts(t *testing.T) {
