@@ -79,7 +79,15 @@ func (m Model) renderListView() string {
 	crumb := renderBreadcrumb(m.styles, width, title, info)
 	footer := m.dashboardFooter(width)
 
-	bodyHeight := height - 3 // top bar, breadcrumb, status bar
+	// On normal-height terminals frame the body with subtle horizontal rules
+	// so the header, workspace and status bar read as distinct spaces. Short
+	// terminals spend every row on content instead.
+	showRules := height >= 18
+	reserved := 3 // top bar, breadcrumb, status bar
+	if showRules {
+		reserved += 2 // rules above and below the body
+	}
+	bodyHeight := height - reserved
 	if bodyHeight < 1 {
 		bodyHeight = 1
 	}
@@ -109,7 +117,13 @@ func (m Model) renderListView() string {
 		body = lipgloss.JoinVertical(lipgloss.Left, append([]string{tabs}, pane...)...)
 	}
 
-	content := lipgloss.JoinVertical(lipgloss.Left, top, crumb, body)
+	var content string
+	if showRules {
+		rule := renderRule(width)
+		content = lipgloss.JoinVertical(lipgloss.Left, top, crumb, rule, body, rule)
+	} else {
+		content = lipgloss.JoinVertical(lipgloss.Left, top, crumb, body)
+	}
 	content = pinFooter(content, footer, height)
 	view := m.styles.App.Width(width).Height(height).Render(content)
 	if m.deleteMode {
@@ -352,7 +366,15 @@ func (m Model) renderSidebar(width, height int) []string {
 		{"3", "RECENT", recentCount, ViewRecent},
 	}
 
-	lines := []string{titleStyle.Render(" VIEWS")}
+	ruleStyle := lipgloss.NewStyle().
+		Background(lipgloss.Color(K9sPanel)).
+		Foreground(lipgloss.Color(K9sBorder)).
+		Width(width)
+
+	lines := []string{
+		titleStyle.Render(" VIEWS"),
+		ruleStyle.Render(strings.Repeat("─", max(width, 1))),
+	}
 	for _, entry := range entries {
 		marker := " "
 		if m.viewMode == entry.mode {
@@ -367,7 +389,7 @@ func (m Model) renderSidebar(width, height int) []string {
 		}
 	}
 	lines = append(lines,
-		panel.Render(""),
+		ruleStyle.Render(strings.Repeat("─", max(width, 1))),
 		panel.Render(truncateText(" 1/2/3 switch", width)),
 		panel.Render(truncateText(" ←/→ cycle", width)),
 		panel.Render(truncateText(" / filter", width)),
@@ -421,6 +443,17 @@ func (m Model) sectionCounts() (hosts, groups, recent int) {
 		recent = len(m.recentForm.all)
 	}
 	return hosts, groups, recent
+}
+
+// renderRule draws a full-width horizontal separator between dashboard areas.
+func renderRule(width int) string {
+	if width <= 0 {
+		return ""
+	}
+	return lipgloss.NewStyle().
+		Background(lipgloss.Color(K9sBackground)).
+		Foreground(lipgloss.Color(K9sBorder)).
+		Render(strings.Repeat("─", width))
 }
 
 // fitPaneLines pads or clips a pane to exactly width x height.
