@@ -103,6 +103,72 @@ func (m *groupsModel) moveCursor(delta int) {
 	}
 }
 
+// renderPanel draws the groups list as a dashboard pane. The cursor and
+// scrolling window are computed from the available pane height so the same
+// model works at every terminal size.
+func (m groupsModel) renderPanel(width, height int) []string {
+	if width <= 0 {
+		width = 80
+	}
+	if height <= 0 {
+		height = 24
+	}
+	if len(m.groups) == 0 {
+		lines := []string{m.styles.HelpText.Render(truncateText("  No groups yet.", width))}
+		lines = append(lines, wrapStyled(m.styles.HelpText, width, "  ",
+			"Mark hosts in the host list and press G to create one.")...)
+		return lines
+	}
+
+	nameWidth := min(26, max(10, width/2))
+	showHeader := height >= 3
+	maxRows := height / 2
+	lines := []string{}
+	if showHeader {
+		header := fmt.Sprintf(" %-*s %-9s %s", nameWidth, "NAME", "HOSTS", "UPDATED")
+		lines = append(lines,
+			m.styles.HelpText.Render(truncateText(header, width)),
+			m.styles.HelpText.Render(strings.Repeat("─", width)),
+		)
+		maxRows = (height - 2) / 2
+	}
+	if maxRows < 1 {
+		maxRows = 1
+	}
+
+	start := 0
+	if m.cursor >= maxRows {
+		start = m.cursor - maxRows + 1
+	}
+	if start+maxRows > len(m.groups) {
+		start = max(len(m.groups)-maxRows, 0)
+	}
+
+	for i := start; i < start+maxRows && i < len(m.groups); i++ {
+		group := m.groups[i]
+		cursor := "  "
+		if i == m.cursor {
+			cursor = "▸ "
+		}
+		hostsLabel := plural(len(group.Hosts), "host")
+		when := ""
+		if !group.Updated.IsZero() {
+			when = formatTimeAgo(group.Updated)
+		}
+		line := fmt.Sprintf("%s%-*s %-9s %s", cursor,
+			nameWidth, truncateText(group.Name, nameWidth), hostsLabel, when)
+		line = truncateText(line, width)
+		if i == m.cursor {
+			lines = append(lines, highlightRow(m.styles, width, line))
+		} else {
+			lines = append(lines, m.styles.HelpText.Render(line))
+		}
+		lines = append(lines, m.styles.HelpText.Render(
+			"    "+truncateText(strings.Join(group.Hosts, ", "), max(width-6, 8))))
+	}
+	return lines
+}
+
 func (m *groupsModel) View() string {
 	width := m.width
 	height := m.height

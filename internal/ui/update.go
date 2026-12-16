@@ -549,6 +549,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case tea.KeyMsg:
+		// Top-level pillars share one navigation model: 1/2/3 jump straight
+		// to hosts, groups or recent, and left/right cycle between them.
+		if updated, navCmd, handled := m.handleSectionNavigation(msg); handled {
+			return updated, navCmd
+		}
+
 		// Handle view-specific key presses
 		switch m.viewMode {
 		case ViewAdd:
@@ -635,6 +641,112 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 
 	return m, cmd
+}
+
+// dashboardSections is the left-to-right order of the top-level pillars.
+var dashboardSections = []ViewMode{ViewList, ViewGroups, ViewRecent}
+
+// handleSectionNavigation routes the global pillar keys. It returns handled
+// false whenever the key belongs to the active view instead, so the normal
+// key handling (search input, forms, dialogs) keeps working.
+func (m Model) handleSectionNavigation(msg tea.KeyMsg) (tea.Model, tea.Cmd, bool) {
+	if m.deleteMode {
+		return m, nil, false
+	}
+	switch m.viewMode {
+	case ViewList:
+		// Digits are part of a search query while the filter has focus.
+		if m.searchMode {
+			return m, nil, false
+		}
+	case ViewGroups:
+		if m.groupsForm != nil && m.groupsForm.confirmDelete != "" {
+			return m, nil, false
+		}
+	case ViewRecent:
+	default:
+		return m, nil, false
+	}
+
+	key := msg.String()
+	target := m.viewMode
+	switch key {
+	case "1":
+		target = ViewList
+	case "2":
+		target = ViewGroups
+	case "3":
+		target = ViewRecent
+	case "left":
+		target = m.adjacentSection(-1)
+	case "right":
+		target = m.adjacentSection(1)
+	default:
+		return m, nil, false
+	}
+
+	updated, cmd := m.switchSection(target)
+	return updated, cmd, true
+}
+
+// adjacentSection returns the pillar before or after the active one, wrapping
+// around so left/right always move somewhere.
+func (m Model) adjacentSection(delta int) ViewMode {
+	current := 0
+	for i, section := range dashboardSections {
+		if section == m.viewMode {
+			current = i
+			break
+		}
+	}
+	next := (current + delta + len(dashboardSections)) % len(dashboardSections)
+	return dashboardSections[next]
+}
+
+// switchSection activates one of the three pillars, reloading its data while
+// keeping the cursor position the user had in that section.
+func (m Model) switchSection(target ViewMode) (tea.Model, tea.Cmd) {
+	if target == m.viewMode {
+		return m, nil
+	}
+	switch target {
+	case ViewGroups:
+		if m.groupStore == nil {
+			return m, m.flashError("Groups are not available.")
+		}
+		m.refreshGroups("")
+		m.viewMode = ViewGroups
+		return m, nil
+	case ViewRecent:
+		if m.recentStore == nil {
+			return m, m.flashError("Recent tmux sessions are not available.")
+		}
+		m.refreshRecent()
+		m.viewMode = ViewRecent
+		return m, nil
+	case ViewList:
+		m.viewMode = ViewList
+		m.focusTable()
+		return m, nil
+	}
+	return m, nil
+}
+
+// refreshRecent reloads remembered sessions into the recent pillar.
+func (m *Model) refreshRecent() {
+	if m.recentStore == nil {
+		return
+	}
+	if m.recentForm == nil {
+		m.recentForm = NewRecentForm(nil, m.styles, m.width, m.height)
+	}
+	m.recentForm.sessions = m.recentStore.List()
+	if m.recentForm.cursor >= len(m.recentForm.sessions) {
+		m.recentForm.cursor = len(m.recentForm.sessions) - 1
+	}
+	if m.recentForm.cursor < 0 {
+		m.recentForm.cursor = 0
+	}
 }
 
 func (m Model) handleListViewKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {

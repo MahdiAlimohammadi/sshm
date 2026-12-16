@@ -258,8 +258,15 @@ func (m *Model) updateTableHeight() {
 	m.table.SetHeight(tableHeight)
 }
 
-// updateTableColumns dynamically adjusts table column widths based on terminal size
+// updateTableColumns dynamically adjusts table column widths based on terminal size.
 func (m *Model) updateTableColumns() {
+	m.updateTableColumnsForWidth(m.width)
+}
+
+// updateTableColumnsForWidth lays the table out for a content pane of the given
+// width. The dashboard renders the table inside the main pane, which is
+// narrower than the terminal when the section sidebar is visible.
+func (m *Model) updateTableColumnsForWidth(width int) {
 	if !m.ready {
 		return
 	}
@@ -269,8 +276,11 @@ func (m *Model) updateTableColumns() {
 		hostsToShow = m.hosts
 	}
 
-	// Use dynamic column width calculation
-	markerWidth, nameWidth, hostnameWidth, tagsWidth, lastLoginWidth := m.calculateDynamicColumnWidths(hostsToShow)
+	// calculateDynamicColumnWidths reads m.width, so use a shallow copy with
+	// the pane width instead of mutating the live model.
+	pane := *m
+	pane.width = width
+	markerWidth, nameWidth, hostnameWidth, tagsWidth, lastLoginWidth := pane.calculateDynamicColumnWidths(hostsToShow)
 
 	// Create new columns with updated widths and sort indicators
 	nameTitle := "NAME"
@@ -295,8 +305,8 @@ func (m *Model) updateTableColumns() {
 	}
 
 	m.table.SetColumns(columns)
-	if m.width > 0 {
-		m.table.SetWidth(m.width)
+	if width > 0 {
+		m.table.SetWidth(width)
 	}
 }
 

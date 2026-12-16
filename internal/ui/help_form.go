@@ -33,6 +33,8 @@ var helpSections = []helpSection{
 	{
 		title: "NAVIGATION & CONNECTION",
 		entries: []helpEntry{
+			{"1/2/3", "switch between hosts, groups and recent"},
+			{"←/→", "cycle through the three views"},
 			{"Enter", "connect to the selected host"},
 			{"↑/↓", "move selection (Ctrl+P/N in search)"},
 			{"i", "show host information"},

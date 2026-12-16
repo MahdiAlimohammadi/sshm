@@ -75,6 +75,74 @@ func (m *recentFormModel) Update(msg tea.Msg) (*recentFormModel, tea.Cmd) {
 	return m, nil
 }
 
+// renderPanel draws the remembered sessions as a dashboard pane.
+func (m recentFormModel) renderPanel(width, height int) []string {
+	if width <= 0 {
+		width = 80
+	}
+	if height <= 0 {
+		height = 24
+	}
+	if len(m.sessions) == 0 {
+		lines := []string{m.styles.HelpText.Render(truncateText("  No recent tmux sessions yet.", width))}
+		lines = append(lines, wrapStyled(m.styles.HelpText, width, "  ",
+			"Mark hosts and press t (or Ctrl+T) to create one.")...)
+		return lines
+	}
+
+	nameWidth := min(24, max(10, width/3))
+	layoutWidth := min(16, max(8, width/4))
+	showHeader := height >= 3
+	maxRows := height / 2
+	lines := []string{}
+	if showHeader {
+		header := fmt.Sprintf(" %-*s %-*s %-7s %s", nameWidth, "SESSION",
+			layoutWidth, "LAYOUT", "HOSTS", "WHEN")
+		lines = append(lines,
+			m.styles.HelpText.Render(truncateText(header, width)),
+			m.styles.HelpText.Render(strings.Repeat("─", width)),
+		)
+		maxRows = (height - 2) / 2
+	}
+	if maxRows < 1 {
+		maxRows = 1
+	}
+
+	start := 0
+	if m.cursor >= maxRows {
+		start = m.cursor - maxRows + 1
+	}
+	if start+maxRows > len(m.sessions) {
+		start = max(len(m.sessions)-maxRows, 0)
+	}
+
+	for i := start; i < start+maxRows && i < len(m.sessions); i++ {
+		session := m.sessions[i]
+		cursor := "  "
+		if i == m.cursor {
+			cursor = "▸ "
+		}
+		when := ""
+		if !session.Created.IsZero() {
+			when = formatTimeAgo(session.Created)
+		}
+		hostsLabel := plural(len(session.Hosts), "host")
+		line := fmt.Sprintf("%s%-*s %-*s %-7s %s", cursor,
+			nameWidth, truncateText(session.Name, nameWidth),
+			layoutWidth, truncateText(layoutDisplayName(session.Layout), layoutWidth),
+			hostsLabel, when)
+		line = truncateText(line, width)
+		if i == m.cursor {
+			lines = append(lines, highlightRow(m.styles, width, line))
+		} else {
+			lines = append(lines, m.styles.HelpText.Render(line))
+		}
+		lines = append(lines, m.styles.HelpText.Render(
+			"    "+truncateText(strings.Join(session.Hosts, ", "), max(width-6, 8))))
+	}
+	return lines
+}
+
 func (m *recentFormModel) View() string {
 	width := m.width
 	height := m.height

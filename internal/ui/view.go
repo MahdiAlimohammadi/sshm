@@ -47,14 +47,10 @@ func (m Model) View() string {
 		if m.tmuxForm != nil {
 			return m.tmuxForm.View()
 		}
-	case ViewRecent:
-		if m.recentForm != nil {
-			return m.recentForm.View()
-		}
-	case ViewGroups:
-		if m.groupsForm != nil {
-			return m.groupsForm.View()
-		}
+	case ViewRecent, ViewGroups:
+		// The saved groups and recent sessions live inside the dashboard shell
+		// so the section rail stays visible while switching pillars.
+		return m.renderListView()
 	case ViewGroupForm:
 		if m.groupForm != nil {
 			return m.groupForm.View()
@@ -66,7 +62,8 @@ func (m Model) View() string {
 	return m.renderListView()
 }
 
-// renderListView renders the main k9s-style dashboard.
+// renderListView renders the top-level dashboard: a section rail on wide
+// terminals (Hosts / Groups / Recent) and a compact tab bar on narrow ones.
 func (m Model) renderListView() string {
 	width := m.width
 	height := m.height
@@ -77,61 +74,330 @@ func (m Model) renderListView() string {
 		height = 24
 	}
 
-	hosts := m.filteredHosts
-	if hosts == nil {
-		hosts = m.hosts
-	}
-
 	top := renderTopBar(m.styles, width, m.contextLabel(), m.versionLabel())
+	title, info := m.dashboardBreadcrumb()
+	crumb := renderBreadcrumb(m.styles, width, title, info)
+	footer := m.dashboardFooter(width)
 
-	info := []string{fmt.Sprintf("%d/%d hosts", len(hosts), len(m.hosts))}
-	if m.showHidden {
-		info = append(info, "hidden shown")
-	}
-	if len(m.selectedHosts) > 0 {
-		info = append(info, fmt.Sprintf("%d marked", len(m.selectedHosts)))
-	}
-	crumb := renderBreadcrumb(m.styles, width, "Hosts", strings.Join(info, " · "))
-
-	extra := []string{}
-	if m.updateInfo != nil && m.updateInfo.Available {
-		extra = append(extra, m.styles.SortInfo.Render(fmt.Sprintf(
-			"  🚀 update available: %s → %s", m.updateInfo.CurrentVer, m.updateInfo.LatestVer)))
-	}
-	if m.showingError && m.errorMessage != "" {
-		extra = append(extra, m.styles.ErrorText.Render("  ✖ "+m.errorMessage))
+	bodyHeight := height - 3 // top bar, breadcrumb, status bar
+	if bodyHeight < 1 {
+		bodyHeight = 1
 	}
 
-	filter := m.renderFilterBar(width)
-
-	table := m.table.View()
-	if m.searchMode {
-		table = m.styles.TableUnfocused.Render(table)
-	} else {
-		table = m.styles.TableFocused.Render(table)
-	}
-
-	footerLeft := m.listFooterKeys()
-	footerRight := m.styles.StatusCount.Render(fmt.Sprintf("%d hosts", len(hosts)))
-	if len(hosts) > 0 {
-		footerRight = m.styles.StatusCount.Render(fmt.Sprintf("%d/%d", m.table.Cursor()+1, len(hosts)))
-		if len(m.selectedHosts) > 0 {
-			footerRight += m.styles.StatusHint.Render(fmt.Sprintf("  %d marked", len(m.selectedHosts)))
+	var body string
+	if width >= 74 {
+		sidebarWidth := min(24, max(18, width/5))
+		contentWidth := width - sidebarWidth - 1
+		if contentWidth >= 20 {
+			left := m.renderSidebar(sidebarWidth, bodyHeight)
+			right := m.renderDashboardPane(contentWidth, bodyHeight)
+			rows := make([]string, bodyHeight)
+			sep := m.styles.HelpText.Render("│")
+			for i := 0; i < bodyHeight; i++ {
+				rows[i] = left[i] + sep + right[i]
+			}
+			body = strings.Join(rows, "\n")
 		}
 	}
-	footer := renderStatusBar(m.styles, width, footerLeft, footerRight)
+	if body == "" {
+		tabs := m.renderSectionTabs(width)
+		paneHeight := bodyHeight - 1
+		if paneHeight < 1 {
+			paneHeight = 1
+		}
+		pane := m.renderDashboardPane(width, paneHeight)
+		body = lipgloss.JoinVertical(lipgloss.Left, append([]string{tabs}, pane...)...)
+	}
 
-	parts := []string{top, crumb, filter}
-	parts = append(parts, extra...)
-	parts = append(parts, table)
-	content := lipgloss.JoinVertical(lipgloss.Left, parts...)
+	content := lipgloss.JoinVertical(lipgloss.Left, top, crumb, body)
 	content = pinFooter(content, footer, height)
-
 	view := m.styles.App.Width(width).Height(height).Render(content)
 	if m.deleteMode {
 		return m.renderDeleteOverlay(width, height)
 	}
 	return view
+}
+
+// dashboardBreadcrumb returns the title and contextual counters for the active
+// dashboard section.
+func (m Model) dashboardBreadcrumb() (string, string) {
+	switch m.viewMode {
+	case ViewGroups:
+		count := 0
+		message := ""
+		if m.groupsForm != nil {
+			count = len(m.groupsForm.groups)
+			message = m.groupsForm.message
+		} else if m.groupStore != nil {
+			count = len(m.groupStore.List())
+		}
+		info := plural(count, "group")
+		if message != "" {
+			info += " · " + message
+		}
+		return "Groups", info
+	case ViewRecent:
+		count := 0
+		if m.recentForm != nil {
+			count = len(m.recentForm.sessions)
+		} else if m.recentStore != nil {
+			count = len(m.recentStore.List())
+		}
+		return "Recent tmux sessions", plural(count, "session") + " saved"
+	default:
+		hosts := m.filteredHosts
+		if hosts == nil {
+			hosts = m.hosts
+		}
+		info := []string{fmt.Sprintf("%d/%d hosts", len(hosts), len(m.hosts))}
+		if m.showHidden {
+			info = append(info, "hidden shown")
+		}
+		if len(m.selectedHosts) > 0 {
+			info = append(info, fmt.Sprintf("%d marked", len(m.selectedHosts)))
+		}
+		return "Hosts", strings.Join(info, " · ")
+	}
+}
+
+// dashboardFooter renders the status bar for the active dashboard section.
+func (m Model) dashboardFooter(width int) string {
+	var left, right string
+	switch m.viewMode {
+	case ViewGroups:
+		count := 0
+		if m.groupsForm != nil {
+			count = len(m.groupsForm.groups)
+		} else if m.groupStore != nil {
+			count = len(m.groupStore.List())
+		}
+		right = m.styles.StatusCount.Render(plural(count, "group"))
+		if m.groupsForm != nil && m.groupsForm.confirmDelete != "" {
+			left = m.styles.ErrorText.Render(fmt.Sprintf("Delete group %q? y/N", m.groupsForm.confirmDelete))
+			right = m.styles.ErrorText.Render("DELETE MODE")
+		} else {
+			left = strings.Join([]string{
+				keyHint(m.styles, "ENTER", "tmux"),
+				keyHint(m.styles, "e", "edit"),
+				keyHint(m.styles, "a", "new"),
+				keyHint(m.styles, "d", "del"),
+				keyHint(m.styles, "1", "hosts"),
+				keyHint(m.styles, "3", "recent"),
+			}, "  ")
+		}
+	case ViewRecent:
+		count := 0
+		if m.recentForm != nil {
+			count = len(m.recentForm.sessions)
+		} else if m.recentStore != nil {
+			count = len(m.recentStore.List())
+		}
+		left = strings.Join([]string{
+			keyHint(m.styles, "ENTER", "reopen"),
+			keyHint(m.styles, "1", "hosts"),
+			keyHint(m.styles, "2", "groups"),
+		}, "  ")
+		right = m.styles.StatusCount.Render(plural(count, "session"))
+	default:
+		left = m.listFooterKeys()
+		hosts := m.filteredHosts
+		if hosts == nil {
+			hosts = m.hosts
+		}
+		right = m.styles.StatusCount.Render(fmt.Sprintf("%d hosts", len(hosts)))
+		if len(hosts) > 0 {
+			right = m.styles.StatusCount.Render(fmt.Sprintf("%d/%d", m.table.Cursor()+1, len(hosts)))
+			if len(m.selectedHosts) > 0 {
+				right += m.styles.StatusHint.Render(fmt.Sprintf("  %d marked", len(m.selectedHosts)))
+			}
+		}
+	}
+	return renderStatusBar(m.styles, width, left, right)
+}
+
+// renderDashboardPane renders the main content pane for the active section.
+func (m Model) renderDashboardPane(width, height int) []string {
+	var lines []string
+	switch m.viewMode {
+	case ViewGroups:
+		lines = m.renderGroupsPane(width, height)
+	case ViewRecent:
+		lines = m.renderRecentPane(width, height)
+	default:
+		lines = m.renderHostsPane(width, height)
+	}
+	return fitPaneLines(lines, width, height)
+}
+
+func (m Model) renderHostsPane(width, height int) []string {
+	lines := []string{m.renderFilterBar(width)}
+	if m.updateInfo != nil && m.updateInfo.Available {
+		lines = append(lines, truncateANSI(m.styles.SortInfo.Render(fmt.Sprintf(
+			"  🚀 update available: %s → %s", m.updateInfo.CurrentVer, m.updateInfo.LatestVer)), width))
+	}
+	if m.showingError && m.errorMessage != "" {
+		lines = append(lines, truncateANSI(m.styles.ErrorText.Render("  ✖ "+m.errorMessage), width))
+	}
+
+	available := height - len(lines)
+	if available < 2 {
+		available = 2
+	}
+	table := m
+	table.updateTableColumnsForWidth(width)
+	// The table header renders two lines (titles + bottom border), so an
+	// unclipped table needs len(rows)+2 lines to show every host.
+	tableHeight := available
+	if rows := table.table.Rows(); len(rows)+2 < tableHeight {
+		tableHeight = len(rows) + 2
+	}
+	if tableHeight < 2 {
+		tableHeight = 2
+	}
+	table.table.SetHeight(tableHeight)
+	table.table.SetWidth(width)
+	tableView := table.table.View()
+	if m.searchMode {
+		tableView = m.styles.TableUnfocused.Render(tableView)
+	} else {
+		tableView = m.styles.TableFocused.Render(tableView)
+	}
+	lines = append(lines, strings.Split(tableView, "\n")...)
+	return lines
+}
+
+func (m Model) renderGroupsPane(width, height int) []string {
+	if m.groupsForm != nil {
+		return m.groupsForm.renderPanel(width, height)
+	}
+	if m.groupStore == nil {
+		return []string{m.styles.HelpText.Render("  Groups are not available.")}
+	}
+	form := groupsModel{groups: m.groupStore.List(), styles: m.styles, width: width, height: height}
+	return form.renderPanel(width, height)
+}
+
+func (m Model) renderRecentPane(width, height int) []string {
+	if m.recentForm != nil {
+		return m.recentForm.renderPanel(width, height)
+	}
+	if m.recentStore == nil {
+		return []string{m.styles.HelpText.Render("  Recent tmux sessions are not available.")}
+	}
+	form := recentFormModel{sessions: m.recentStore.List(), styles: m.styles, width: width, height: height}
+	return form.renderPanel(width, height)
+}
+
+// renderSidebar draws the three top-level sections as a left rail.
+func (m Model) renderSidebar(width, height int) []string {
+	panel := lipgloss.NewStyle().
+		Background(lipgloss.Color(K9sPanel)).
+		Foreground(lipgloss.Color(K9sText)).
+		Width(width)
+	titleStyle := lipgloss.NewStyle().
+		Background(lipgloss.Color(K9sPanel)).
+		Foreground(lipgloss.Color(K9sMuted)).
+		Bold(true).
+		Width(width)
+
+	hostCount, groupCount, recentCount := m.sectionCounts()
+	entries := []struct {
+		key   string
+		label string
+		count int
+		mode  ViewMode
+	}{
+		{"1", "HOSTS", hostCount, ViewList},
+		{"2", "GROUPS", groupCount, ViewGroups},
+		{"3", "RECENT", recentCount, ViewRecent},
+	}
+
+	lines := []string{titleStyle.Render(" VIEWS")}
+	for _, entry := range entries {
+		marker := " "
+		if m.viewMode == entry.mode {
+			marker = "▸"
+		}
+		text := fmt.Sprintf("%s%s  %-9s %3d", marker, entry.key, entry.label, entry.count)
+		text = truncateText(text, width)
+		if m.viewMode == entry.mode {
+			lines = append(lines, m.styles.Selected.Width(width).Render(text))
+		} else {
+			lines = append(lines, panel.Render(text))
+		}
+	}
+	lines = append(lines,
+		panel.Render(""),
+		panel.Render(truncateText(" 1/2/3 switch", width)),
+		panel.Render(truncateText(" ←/→ cycle", width)),
+	)
+
+	if len(lines) > height {
+		lines = lines[:height]
+	}
+	for len(lines) < height {
+		lines = append(lines, panel.Render(""))
+	}
+	return lines
+}
+
+// renderSectionTabs is the compact navigation used on narrow terminals.
+func (m Model) renderSectionTabs(width int) string {
+	hostCount, groupCount, recentCount := m.sectionCounts()
+	entries := []struct {
+		key   string
+		label string
+		count int
+		mode  ViewMode
+	}{
+		{"1", "HOSTS", hostCount, ViewList},
+		{"2", "GROUPS", groupCount, ViewGroups},
+		{"3", "RECENT", recentCount, ViewRecent},
+	}
+	parts := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		text := fmt.Sprintf("%s %s %d", entry.key, entry.label, entry.count)
+		if m.viewMode == entry.mode {
+			text = "▸ " + text
+			parts = append(parts, m.styles.Selected.Render(text))
+		} else {
+			parts = append(parts, m.styles.HelpText.Render(text))
+		}
+	}
+	return padANSI(truncateANSI(" "+strings.Join(parts, "  "), width), width)
+}
+
+func (m Model) sectionCounts() (hosts, groups, recent int) {
+	hosts = len(m.hosts)
+	if m.groupStore != nil {
+		groups = len(m.groupStore.List())
+	} else if m.groupsForm != nil {
+		groups = len(m.groupsForm.groups)
+	}
+	if m.recentStore != nil {
+		recent = len(m.recentStore.List())
+	} else if m.recentForm != nil {
+		recent = len(m.recentForm.sessions)
+	}
+	return hosts, groups, recent
+}
+
+// fitPaneLines pads or clips a pane to exactly width x height.
+func fitPaneLines(lines []string, width, height int) []string {
+	if height < 0 {
+		height = 0
+	}
+	out := make([]string, 0, height)
+	for _, line := range lines {
+		if len(out) >= height {
+			break
+		}
+		out = append(out, padANSI(line, width))
+	}
+	for len(out) < height {
+		out = append(out, strings.Repeat(" ", max(width, 0)))
+	}
+	return out
 }
 
 func (m Model) contextLabel() string {
@@ -156,11 +422,25 @@ func (m Model) renderFilterBar(width int) string {
 		prompt = "> "
 		style = m.styles.SearchFocused
 	}
-	content := prompt + m.searchInput.View()
+	inner := max(width-2, 1)
 	if !m.searchMode && m.searchInput.Value() == "" {
-		content = prompt + m.styles.HelpText.Render("filter hosts (regex ok)")
+		content := prompt + "filter hosts (regex ok)"
+		return renderBar(style, width, truncateText(content, inner), "")
 	}
-	return renderBar(style, width, content, "")
+
+	// The dashboard pane is narrower than the terminal when the section rail
+	// is visible, so size the input to the pane rather than the window.
+	input := m.searchInput
+	// textinput renders one extra cell for the cursor.
+	input.Width = max(inner-lipgloss.Width(prompt)-1, 1)
+	input.PlaceholderStyle = lipgloss.NewStyle().
+		Foreground(lipgloss.Color(K9sMuted)).
+		Background(lipgloss.Color(K9sPanel))
+	input.TextStyle = lipgloss.NewStyle().
+		Foreground(lipgloss.Color(K9sText)).
+		Background(lipgloss.Color(K9sPanel))
+	content := prompt + input.View()
+	return renderBar(style, width, truncateANSI(content, inner), "")
 }
 
 func (m Model) listFooterKeys() string {
@@ -182,6 +462,7 @@ func (m Model) listFooterKeys() string {
 		keyHint(m.styles, "t", "tmux"),
 		keyHint(m.styles, "g", "groups"),
 		keyHint(m.styles, "R", "recent"),
+		keyHint(m.styles, "1/2/3", "views"),
 		keyHint(m.styles, "?", "help"),
 	}, "  ")
 }
