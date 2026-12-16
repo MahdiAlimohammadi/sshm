@@ -75,16 +75,28 @@ func (m *recentFormModel) Update(msg tea.Msg) (*recentFormModel, tea.Cmd) {
 }
 
 func (m *recentFormModel) View() string {
-	title := m.styles.Header.Render("🧰 RECENT TMUX SESSIONS")
+	width := m.width
+	height := m.height
+	if width <= 0 {
+		width = 80
+	}
+	if height <= 0 {
+		height = 24
+	}
+
+	top := renderTopBar(m.styles, width, "recent", "")
+	crumb := renderBreadcrumb(m.styles, width, "Recent tmux sessions",
+		fmt.Sprintf("%d saved", len(m.sessions)))
 
 	var lines []string
 	if len(m.sessions) == 0 {
 		lines = append(lines,
-			m.styles.HelpText.Render("No recent tmux sessions yet."),
 			"",
-			m.styles.HelpText.Render("Mark hosts and press t (or Ctrl+T) to create one."),
+			m.styles.HelpText.Render("  No recent tmux sessions yet."),
+			m.styles.HelpText.Render("  Mark hosts and press t (or Ctrl+T) to create one."),
 		)
 	} else {
+		lines = append(lines, "")
 		for i, session := range m.sessions {
 			cursor := "  "
 			nameStyle := m.styles.HelpText
@@ -107,31 +119,26 @@ func (m *recentFormModel) View() string {
 					m.styles.HelpText.Render(fmt.Sprintf("%-16s %-8s %s",
 						layoutDisplayName(session.Layout), hostsLabel, when)),
 				),
-				m.styles.HelpText.Render("    "+strings.Join(session.Hosts, ", ")),
+				m.styles.HelpText.Render("    "+truncateText(strings.Join(session.Hosts, ", "), width-8)),
 			)
 		}
 	}
 
-	help := []string{
-		"",
-		m.styles.HelpText.Render("↑/↓: select • Enter: reopen session • Esc: cancel"),
-	}
+	footerLeft := strings.Join([]string{
+		keyHint(m.styles, "ENTER", "reopen"),
+		keyHint(m.styles, "ESC", "back"),
+	}, "  ")
+	footer := renderStatusBar(m.styles, width, footerLeft,
+		m.styles.StatusCount.Render(fmt.Sprintf("%d sessions", len(m.sessions))))
 
-	content := lipgloss.JoinVertical(lipgloss.Center,
-		title,
-		"",
+	content := lipgloss.JoinVertical(lipgloss.Left,
+		top,
+		crumb,
 		lipgloss.JoinVertical(lipgloss.Left, lines...),
-		"",
-		lipgloss.JoinVertical(lipgloss.Left, help...),
 	)
+	content = pinFooter(content, footer, height)
 
-	return lipgloss.Place(
-		m.width,
-		m.height,
-		lipgloss.Center,
-		lipgloss.Center,
-		m.styles.FormContainer.Render(content),
-	)
+	return m.styles.App.Width(width).Height(height).Render(content)
 }
 
 func layoutDisplayName(layout tmux.Layout) string {

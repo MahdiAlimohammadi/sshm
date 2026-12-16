@@ -107,7 +107,9 @@ This builds the current branch and requires Go 1.27+.
 
 ### Interactive Mode
 
-Launch SSHM without arguments to enter the beautiful TUI interface:
+Launch SSHM without arguments to enter the TUI. The layout is inspired by
+[k9s](https://k9scli.io/): a top context bar, a breadcrumb line, a compact
+filter line, a dense host table and a status bar with the current key hints.
 
 ```bash
 sshm
@@ -128,6 +130,8 @@ sshm
 - `Ctrl+X` - Clear all marks
 - `t` - Open the marked hosts in tmux (layout picker)
 - `R` - Reopen one of the recent tmux sessions
+- `g` - Open saved host groups
+- `G` - Create a group from the marked hosts
 - `Enter` - Connect to selected host
 - `a` - Add new host
 - `e` - Edit selected host
@@ -136,6 +140,7 @@ sshm
 - `f` - Port forwarding setup
 - `p` - Check the status of all hosts again
 - `H` - Toggle hidden hosts visibility
+- `?` or `h` - Show help
 - `q` - Quit
 - `/` or `Tab` - Back to the search
 
@@ -193,6 +198,28 @@ picker, choose an entry with `↑/↓` and press `Enter` to reopen it. The list 
 stored in `~/.config/sshm/recent_tmux_sessions.json`. Change the number of
 remembered sessions with `recent_tmux_sessions` in `config.json` (set it to `0`
 to disable the list).
+
+### Host Groups
+
+Groups are named sets of hosts for the machines you usually connect to
+together, such as a web cluster or all database replicas.
+
+1. In the host table, mark the hosts with `Space` (`Ctrl+A` marks every listed
+   host).
+2. Press `G` to create a group, type a name and press `Enter`. The form lists
+   every visible host: `Tab` switches between the name and the host list,
+   `Space` toggles a host, `Ctrl+A` selects all and `Ctrl+X` clears the
+   selection.
+3. Press `g` to open the groups list at any time. From there:
+   - `Enter` - open every host in the group with the tmux layout picker
+   - `a` - create another group
+   - `e` - edit the selected group (name and hosts)
+   - `d` - delete the selected group (then `y` to confirm)
+   - `Esc` - back to the host table
+
+Groups are stored in `~/.config/sshm/groups.json`. When you open a group, its
+name is pre-filled as the tmux session name, and the remembered-session list
+from the previous section keeps it handy.
 
 **Sorting & Filtering:**
 - `s` - Switch between sorting modes (name ↔ last login)

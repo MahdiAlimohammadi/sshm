@@ -7,6 +7,7 @@ import (
 
 	"github.com/Gu1llaum-3/sshm/internal/config"
 	"github.com/Gu1llaum-3/sshm/internal/connectivity"
+	"github.com/Gu1llaum-3/sshm/internal/groups"
 	"github.com/Gu1llaum-3/sshm/internal/history"
 	"github.com/Gu1llaum-3/sshm/internal/tmux"
 
@@ -52,6 +53,13 @@ func NewModel(hosts []config.SSHHost, configFile string, searchMode bool, curren
 		recentStore = nil
 	}
 
+	// Initialize the named host groups store
+	groupStore, err := groups.NewStore()
+	if err != nil {
+		fmt.Printf("Warning: Could not load host groups: %v\n", err)
+		groupStore = nil
+	}
+
 	// Create initial styles (will be updated on first WindowSizeMsg)
 	styles := NewStyles(80) // Default width
 
@@ -66,6 +74,7 @@ func NewModel(hosts []config.SSHHost, configFile string, searchMode bool, curren
 		sortMode:       SortByName,
 		configFile:     configFile,
 		recentStore:    recentStore,
+		groupStore:     groupStore,
 		currentVersion: currentVersion,
 		appConfig:      appConfig,
 		styles:         styles,

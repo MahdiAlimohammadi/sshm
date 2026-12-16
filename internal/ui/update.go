@@ -8,6 +8,7 @@ import (
 
 	"github.com/Gu1llaum-3/sshm/internal/config"
 	"github.com/Gu1llaum-3/sshm/internal/connectivity"
+	"github.com/Gu1llaum-3/sshm/internal/groups"
 	"github.com/Gu1llaum-3/sshm/internal/tmux"
 	"github.com/Gu1llaum-3/sshm/internal/version"
 
@@ -151,6 +152,16 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.recentForm.width = m.width
 			m.recentForm.height = m.height
 			m.recentForm.styles = m.styles
+		}
+		if m.groupsForm != nil {
+			m.groupsForm.width = m.width
+			m.groupsForm.height = m.height
+			m.groupsForm.styles = m.styles
+		}
+		if m.groupForm != nil {
+			m.groupForm.width = m.width
+			m.groupForm.height = m.height
+			m.groupForm.styles = m.styles
 		}
 		return m, nil
 
@@ -469,6 +480,61 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 
+	case groupsCloseMsg:
+		m.viewMode = ViewList
+		m.groupsForm = nil
+		m.focusTable()
+		return m, nil
+
+	case groupOpenMsg:
+		return m.openGroupInTmux(msg.group)
+
+	case groupCreateMsg:
+		return m.openGroupForm("", nil, "", ViewGroups)
+
+	case groupEditMsg:
+		return m.openGroupForm(msg.group.Name, msg.group.Hosts, msg.group.Name, ViewGroups)
+
+	case groupDeleteMsg:
+		if m.groupStore == nil {
+			return m, m.flashError("Groups are not available.")
+		}
+		if err := m.groupStore.Delete(msg.name); err != nil {
+			return m, m.flashError(fmt.Sprintf("Could not delete group: %v", err))
+		}
+		m.refreshGroups(fmt.Sprintf("Deleted %q", msg.name))
+		m.viewMode = ViewGroups
+		return m, nil
+
+	case groupFormCancelMsg:
+		m.groupForm = nil
+		if m.groupFormOrigin == ViewGroups {
+			m.refreshGroups("")
+			m.viewMode = ViewGroups
+			return m, nil
+		}
+		m.viewMode = ViewList
+		m.focusTable()
+		return m, nil
+
+	case groupSaveMsg:
+		if m.groupStore == nil {
+			if m.groupForm != nil {
+				m.groupForm.invalid = "Groups are not available."
+			}
+			return m, nil
+		}
+		if err := m.groupStore.Update(msg.previous, msg.group); err != nil {
+			if m.groupForm != nil {
+				m.groupForm.invalid = err.Error()
+			}
+			return m, nil
+		}
+		m.groupForm = nil
+		m.refreshGroups(fmt.Sprintf("Saved %q", msg.group.Name))
+		m.viewMode = ViewGroups
+		return m, nil
+
 	case tea.KeyMsg:
 		// Handle view-specific key presses
 		switch m.viewMode {
@@ -533,6 +599,20 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				var newForm *recentFormModel
 				newForm, cmd = m.recentForm.Update(msg)
 				m.recentForm = newForm
+				return m, cmd
+			}
+		case ViewGroups:
+			if m.groupsForm != nil {
+				var newForm *groupsModel
+				newForm, cmd = m.groupsForm.Update(msg)
+				m.groupsForm = newForm
+				return m, cmd
+			}
+		case ViewGroupForm:
+			if m.groupForm != nil {
+				var newForm *groupFormModel
+				newForm, cmd = m.groupForm.Update(msg)
+				m.groupForm = newForm
 				return m, cmd
 			}
 		case ViewList:
@@ -683,6 +763,20 @@ func (m Model) handleListViewKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if !m.searchMode && !m.deleteMode {
 			return m.openRecentSessions()
 		}
+	case "g":
+		if !m.searchMode && !m.deleteMode {
+			return m.openGroups()
+		}
+	case "G":
+		if !m.searchMode && !m.deleteMode {
+			if m.groupStore == nil {
+				return m, m.flashError("Groups are not available.")
+			}
+			if len(m.selectedHosts) == 0 {
+				return m, m.flashError("Mark hosts with Space first (Ctrl+A marks all).")
+			}
+			return m.openGroupForm("", append([]string(nil), m.selectedHosts...), "", ViewList)
+		}
 	case "ctrl+t":
 		// Also reachable while typing a search
 		return m.openTmuxForm()
@@ -799,7 +893,7 @@ func (m Model) handleListViewKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				return m, textinput.Blink
 			}
 		}
-	case "h":
+	case "h", "?":
 		if !m.searchMode && !m.deleteMode {
 			// Show help
 			m.helpForm = NewHelpForm(m.styles, m.width, m.height)
@@ -948,6 +1042,59 @@ func (m Model) openRecentSessions() (tea.Model, tea.Cmd) {
 	m.recentForm = NewRecentForm(m.recentStore.List(), m.styles, m.width, m.height)
 	m.viewMode = ViewRecent
 	return m, nil
+}
+
+// openGroups opens the saved host groups list.
+func (m Model) openGroups() (tea.Model, tea.Cmd) {
+	if m.groupStore == nil {
+		return m, m.flashError("Groups are not available.")
+	}
+	m.groupsForm = NewGroupsForm(m.groupStore.List(), m.styles, m.width, m.height)
+	m.viewMode = ViewGroups
+	return m, nil
+}
+
+// openGroupForm opens the create/edit form for a group.
+func (m Model) openGroupForm(name string, selected []string, previous string, origin ViewMode) (tea.Model, tea.Cmd) {
+	if m.groupStore == nil {
+		return m, m.flashError("Groups are not available.")
+	}
+	m.groupForm = NewGroupForm(name, m.hosts, selected, previous, m.styles, m.width, m.height)
+	m.groupFormOrigin = origin
+	m.viewMode = ViewGroupForm
+	return m, m.groupForm.Init()
+}
+
+// openGroupInTmux opens the layout picker for every host in a group.
+func (m Model) openGroupInTmux(group groups.Group) (tea.Model, tea.Cmd) {
+	if !tmux.Available() {
+		return m, m.flashError("tmux was not found in PATH; install tmux to use multi-host sessions.")
+	}
+	if len(group.Hosts) == 0 {
+		return m, m.flashError(fmt.Sprintf("Group %q has no hosts.", group.Name))
+	}
+	m.tmuxForm = NewTmuxFormFor(group.Hosts, group.Name, m.styles, m.width, m.height)
+	m.viewMode = ViewTmux
+	return m, m.tmuxForm.Init()
+}
+
+// refreshGroups reloads the groups list after a save or delete.
+func (m *Model) refreshGroups(message string) {
+	if m.groupStore == nil {
+		return
+	}
+	if m.groupsForm == nil {
+		m.groupsForm = NewGroupsForm(nil, m.styles, m.width, m.height)
+	}
+	m.groupsForm.groups = m.groupStore.List()
+	m.groupsForm.message = message
+	m.groupsForm.confirmDelete = ""
+	if m.groupsForm.cursor >= len(m.groupsForm.groups) {
+		m.groupsForm.cursor = len(m.groupsForm.groups) - 1
+	}
+	if m.groupsForm.cursor < 0 {
+		m.groupsForm.cursor = 0
+	}
 }
 
 // connectToSelectedHost records the selected host in the history and returns

@@ -51,6 +51,14 @@ func (m Model) View() string {
 		if m.recentForm != nil {
 			return m.recentForm.View()
 		}
+	case ViewGroups:
+		if m.groupsForm != nil {
+			return m.groupsForm.View()
+		}
+	case ViewGroupForm:
+		if m.groupForm != nil {
+			return m.groupForm.View()
+		}
 	case ViewList:
 		return m.renderListView()
 	}
@@ -58,113 +66,127 @@ func (m Model) View() string {
 	return m.renderListView()
 }
 
-// renderListView renders the main list interface
+// renderListView renders the main k9s-style dashboard.
 func (m Model) renderListView() string {
-	// Build the interface components
-	components := []string{}
-
-	// Add the ASCII title
-	components = append(components, m.styles.Header.Render(asciiTitle))
-
-	// Add update notification if available (between title and search)
-	if m.updateInfo != nil && m.updateInfo.Available {
-		updateText := fmt.Sprintf("🚀 Update available: %s → %s",
-			m.updateInfo.CurrentVer,
-			m.updateInfo.LatestVer)
-
-		updateStyle := lipgloss.NewStyle().
-			Foreground(lipgloss.Color("10")). // Green color
-			Bold(true).
-			Align(lipgloss.Center) // Center the notification
-
-		components = append(components, updateStyle.Render(updateText))
+	width := m.width
+	height := m.height
+	if width <= 0 {
+		width = 80
+	}
+	if height <= 0 {
+		height = 24
 	}
 
-	// Add error message if there's one to show
-	if m.showingError && m.errorMessage != "" {
-		errorStyle := lipgloss.NewStyle().
-			Foreground(lipgloss.Color("9")). // Red color
-			Background(lipgloss.Color("1")). // Dark red background
-			Bold(true).
-			Padding(0, 1).
-			Border(lipgloss.RoundedBorder()).
-			BorderForeground(lipgloss.Color("9")).
-			Align(lipgloss.Center)
-
-		components = append(components, errorStyle.Render("❌ "+m.errorMessage))
+	hosts := m.filteredHosts
+	if hosts == nil {
+		hosts = m.hosts
 	}
 
-	// Add indicator when hidden hosts are shown
+	top := renderTopBar(m.styles, width, m.contextLabel(), m.versionLabel())
+
+	info := []string{fmt.Sprintf("%d/%d hosts", len(hosts), len(m.hosts))}
 	if m.showHidden {
-		hiddenBannerStyle := lipgloss.NewStyle().
-			Foreground(lipgloss.Color("11")).
-			Bold(true)
-		components = append(components, hiddenBannerStyle.Render("  [showing hidden hosts — press H to hide]"))
+		info = append(info, "hidden shown")
 	}
-
-	// Add indicator when hosts are marked for a tmux session
 	if len(m.selectedHosts) > 0 {
-		selectionBannerStyle := lipgloss.NewStyle().
-			Foreground(lipgloss.Color(PrimaryColor)).
-			Bold(true)
-		components = append(components, selectionBannerStyle.Render(fmt.Sprintf(
-			"  [%d host(s) marked — t: open in tmux • Space: toggle • Ctrl+A: mark all • Ctrl+X: clear]",
-			len(m.selectedHosts))))
+		info = append(info, fmt.Sprintf("%d marked", len(m.selectedHosts)))
+	}
+	crumb := renderBreadcrumb(m.styles, width, "Hosts", strings.Join(info, " · "))
+
+	extra := []string{}
+	if m.updateInfo != nil && m.updateInfo.Available {
+		extra = append(extra, m.styles.SortInfo.Render(fmt.Sprintf(
+			"  🚀 update available: %s → %s", m.updateInfo.CurrentVer, m.updateInfo.LatestVer)))
+	}
+	if m.showingError && m.errorMessage != "" {
+		extra = append(extra, m.styles.ErrorText.Render("  ✖ "+m.errorMessage))
 	}
 
-	// Add the search bar with the appropriate style based on focus
-	searchPrompt := "Search (/ or Tab to focus): "
+	filter := m.renderFilterBar(width)
+
+	table := m.table.View()
 	if m.searchMode {
-		searchPrompt = "Search: "
-		components = append(components, m.styles.SearchFocused.Render(searchPrompt+m.searchInput.View()))
+		table = m.styles.TableUnfocused.Render(table)
 	} else {
-		components = append(components, m.styles.SearchUnfocused.Render(searchPrompt+m.searchInput.View()))
+		table = m.styles.TableFocused.Render(table)
 	}
 
-	// Add the table with the appropriate style based on focus
-	if m.searchMode {
-		// The table is not focused, use the unfocused style
-		components = append(components, m.styles.TableUnfocused.Render(m.table.View()))
-	} else {
-		// The table is focused, use the focused style with the primary color
-		components = append(components, m.styles.TableFocused.Render(m.table.View()))
+	footerLeft := m.listFooterKeys()
+	footerRight := m.styles.StatusCount.Render(fmt.Sprintf("%d hosts", len(hosts)))
+	if len(hosts) > 0 {
+		footerRight = m.styles.StatusCount.Render(fmt.Sprintf("%d/%d", m.table.Cursor()+1, len(hosts)))
+		if len(m.selectedHosts) > 0 {
+			footerRight += m.styles.StatusHint.Render(fmt.Sprintf("  %d marked", len(m.selectedHosts)))
+		}
 	}
+	footer := renderStatusBar(m.styles, width, footerLeft, footerRight)
 
-	// Add the help text
-	var helpText string
-	if !m.searchMode {
-		helpText = " ↑/↓: navigate • Space: mark • Enter: connect • t: tmux • R: recent • Tab: search • i: info • h: help • q: quit"
-	} else {
-		helpText = " ↑/↓: select • Enter: connect • Ctrl+T: tmux • Tab: table shortcuts • Esc: clear/quit"
-	}
-	components = append(components, m.styles.HelpText.Render(helpText))
+	parts := []string{top, crumb, filter}
+	parts = append(parts, extra...)
+	parts = append(parts, table)
+	content := lipgloss.JoinVertical(lipgloss.Left, parts...)
+	content = pinFooter(content, footer, height)
 
-	// Join all components vertically with appropriate spacing
-	mainView := m.styles.App.Render(
-		lipgloss.JoinVertical(
-			lipgloss.Left,
-			components...,
-		),
-	)
-
-	// If in delete mode, overlay the confirmation dialog
+	view := m.styles.App.Width(width).Height(height).Render(content)
 	if m.deleteMode {
-		// Combine the main view with the confirmation dialog overlay
-		confirmation := m.renderDeleteConfirmation()
-
-		// Center the confirmation dialog on the screen
-		centeredConfirmation := lipgloss.Place(
-			m.width,
-			m.height,
-			lipgloss.Center,
-			lipgloss.Center,
-			confirmation,
-		)
-
-		return centeredConfirmation
+		return m.renderDeleteOverlay(width, height)
 	}
+	return view
+}
 
-	return mainView
+func (m Model) contextLabel() string {
+	if m.configFile != "" {
+		return formatConfigFile(m.configFile)
+	}
+	return "~/.ssh/config"
+}
+
+func (m Model) versionLabel() string {
+	label := m.currentVersion
+	if m.updateInfo != nil && m.updateInfo.Available {
+		label = fmt.Sprintf("%s → %s", m.updateInfo.CurrentVer, m.updateInfo.LatestVer)
+	}
+	return label
+}
+
+func (m Model) renderFilterBar(width int) string {
+	prompt := "/ "
+	style := m.styles.SearchUnfocused
+	if m.searchMode {
+		prompt = "> "
+		style = m.styles.SearchFocused
+	}
+	return renderBar(style, width, prompt+m.searchInput.View(), "")
+}
+
+func (m Model) listFooterKeys() string {
+	if m.deleteMode {
+		return m.styles.ErrorText.Render("DELETE MODE") + "  " +
+			keyHint(m.styles, "ENTER", "confirm") + "  " + keyHint(m.styles, "ESC", "cancel")
+	}
+	if m.searchMode {
+		return strings.Join([]string{
+			keyHint(m.styles, "ENTER", "connect"),
+			keyHint(m.styles, "CTRL+T", "tmux"),
+			keyHint(m.styles, "TAB", "table"),
+			keyHint(m.styles, "ESC", "clear/quit"),
+		}, "  ")
+	}
+	return strings.Join([]string{
+		keyHint(m.styles, "SPACE", "mark"),
+		keyHint(m.styles, "ENTER", "connect"),
+		keyHint(m.styles, "t", "tmux"),
+		keyHint(m.styles, "g", "groups"),
+		keyHint(m.styles, "R", "recent"),
+		keyHint(m.styles, "?", "help"),
+	}, "  ")
+}
+
+// renderDeleteOverlay draws the delete confirmation over the dashboard.
+func (m Model) renderDeleteOverlay(width, height int) string {
+	confirmation := m.renderDeleteConfirmation()
+	centered := lipgloss.Place(width, height, lipgloss.Center, lipgloss.Center, confirmation)
+	return m.styles.App.Width(width).Height(height).Render(centered)
 }
 
 // renderDeleteConfirmation renders a clean delete confirmation dialog

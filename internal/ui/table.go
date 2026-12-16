@@ -180,14 +180,12 @@ func (m *Model) updateTableHeight() {
 
 	// Calculate dynamic table height based on terminal size
 	// Layout breakdown:
-	// - ASCII title: 5 lines (1 empty + 4 text lines)
-	// - Update banner : 1 line (if present)
-	// - Search bar: 1 line
-	// - Help text: 1 line
-	// - App margins/spacing: 3 lines
-	// - Safety margin: 3 lines (to ensure UI elements are always visible)
-	// Total reserved: 14 lines minimum to preserve essential UI elements
-	reservedHeight := 14
+	// - top bar: 1 line
+	// - breadcrumb: 1 line
+	// - filter line: 1 line
+	// - status bar: 1 line
+	// - optional banners/safety: 4 lines
+	reservedHeight := 8
 	availableHeight := m.height - reservedHeight
 	hostCount := len(m.table.Rows())
 
@@ -234,8 +232,8 @@ func (m *Model) updateTableColumns() {
 	markerWidth, nameWidth, hostnameWidth, tagsWidth, lastLoginWidth := m.calculateDynamicColumnWidths(hostsToShow)
 
 	// Create new columns with updated widths and sort indicators
-	nameTitle := "Name"
-	lastLoginTitle := "Last Login"
+	nameTitle := "NAME"
+	lastLoginTitle := "LAST LOGIN"
 
 	// Add sort indicators based on current sort mode
 	switch m.sortMode {
@@ -248,10 +246,10 @@ func (m *Model) updateTableColumns() {
 	columns := []table.Column{
 		{Title: "", Width: markerWidth},
 		{Title: nameTitle, Width: nameWidth},
-		{Title: "Hostname", Width: hostnameWidth},
+		{Title: "HOSTNAME", Width: hostnameWidth},
 		// {Title: "User", Width: userWidth},      // Commented to save space
 		// {Title: "Port", Width: portWidth},      // Commented to save space
-		{Title: "Tags", Width: tagsWidth},
+		{Title: "TAGS", Width: tagsWidth},
 		{Title: lastLoginTitle, Width: lastLoginWidth},
 	}
 

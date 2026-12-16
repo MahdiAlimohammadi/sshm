@@ -39,11 +39,20 @@ type tmuxCancelMsg struct{}
 
 // NewTmuxForm creates the layout picker for the given hosts.
 func NewTmuxForm(hosts []string, styles Styles, width, height int) *tmuxFormModel {
+	return NewTmuxFormFor(hosts, "", styles, width, height)
+}
+
+// NewTmuxFormFor creates the layout picker with sessionName prefilled. It is
+// used when a saved group gives the session its name.
+func NewTmuxFormFor(hosts []string, sessionName string, styles Styles, width, height int) *tmuxFormModel {
 	nameInput := textinput.New()
 	nameInput.Placeholder = tmux.BaseSessionName(hosts)
 	nameInput.CharLimit = 60
 	nameInput.Width = 40
 	nameInput.Prompt = ""
+	if sessionName != "" {
+		nameInput.SetValue(sessionName)
+	}
 	nameInput.Focus()
 
 	return &tmuxFormModel{
@@ -130,15 +139,68 @@ func (m *tmuxFormModel) setNameFocused(focused bool) {
 }
 
 func (m *tmuxFormModel) View() string {
-	title := m.styles.Header.Render("🧰 TMUX SESSION")
+	width := m.width
+	height := m.height
+	if width <= 0 {
+		width = 80
+	}
+	if height <= 0 {
+		height = 24
+	}
+
+	context := fmt.Sprintf("%d host(s)", len(m.hosts))
+	top := renderTopBar(m.styles, width, "tmux", "")
+	crumb := renderBreadcrumb(m.styles, width, "New tmux session", context)
+
+	showPreview := height >= 28
+	previewRows := 0
+	if showPreview {
+		previewRows = len(renderLayoutPreview(m.layouts[m.cursor].Layout)) + 3
+	}
+	notesRows := 1
+	if m.invalid != "" {
+		notesRows++
+	}
+	bodyRows := height - 2 - 1 - 1 - previewRows - notesRows
+	if bodyRows < 4 {
+		bodyRows = 4
+	}
+	stacked := width < 90
+	maxHosts := bodyRows - 2
+	if stacked {
+		maxHosts = bodyRows - 2 - 11
+	}
+	if len(m.hosts) > maxHosts {
+		maxHosts-- // room for the "and N more" line
+	}
+	if maxHosts < 1 {
+		maxHosts = 1
+	}
+
+	hostNameWidth := width/2 - 10
+	if hostNameWidth < 12 {
+		hostNameWidth = 12
+	}
+	descWidth := width - (hostNameWidth + 5) - 24
+	if descWidth < 10 {
+		descWidth = 10
+	}
 
 	hostLines := []string{
 		m.styles.FocusedLabel.Render(fmt.Sprintf("Connect %d host(s) in one tmux window:", len(m.hosts))),
 		"",
 	}
-	for i, host := range m.hosts {
+	shown := len(m.hosts)
+	if shown > maxHosts {
+		shown = maxHosts
+	}
+	for i := 0; i < shown; i++ {
 		hostLines = append(hostLines,
-			m.styles.HelpText.Render(fmt.Sprintf("  %d. %s", i+1, host)))
+			m.styles.HelpText.Render(fmt.Sprintf("  %d. %s", i+1, truncateText(m.hosts[i], hostNameWidth))))
+	}
+	if shown < len(m.hosts) {
+		hostLines = append(hostLines,
+			m.styles.HelpText.Render(fmt.Sprintf("  … and %d more", len(m.hosts)-shown)))
 	}
 
 	nameLabelStyle := m.styles.Label
@@ -171,17 +233,14 @@ func (m *tmuxFormModel) View() string {
 		layoutLines = append(layoutLines, lipgloss.JoinHorizontal(lipgloss.Left,
 			cursor,
 			nameStyle.Render(fmt.Sprintf("%-18s", info.Name)),
-			m.styles.HelpText.Render(info.Description),
+			m.styles.HelpText.Render(truncateText(info.Description, descWidth)),
 		))
 	}
 
 	selected := m.layouts[m.cursor]
-	preview := []string{"", m.styles.Label.Render("Preview:"), ""}
-	preview = append(preview, renderLayoutPreview(selected.Layout)...)
-
-	help := []string{"", m.styles.HelpText.Render("Tab: name/layout • Enter: create session • Esc: cancel")}
+	notes := []string{}
 	if m.invalid != "" {
-		help = append(help, m.styles.ErrorText.Render("❌ "+m.invalid))
+		notes = append(notes, m.styles.ErrorText.Render("✖ "+m.invalid))
 	}
 	if len(m.hosts) > 0 {
 		requested := strings.TrimSpace(m.nameInput.Value())
@@ -190,30 +249,37 @@ func (m *tmuxFormModel) View() string {
 		if requested == "" {
 			note = "automatic name, " + note
 		}
-		help = append(help, m.styles.SortInfo.Render("Session: "+session+" ("+note+")"))
+		notes = append(notes, m.styles.SortInfo.Render(
+			truncateText("Session: "+session+" ("+note+")", width-2)))
 	}
 
 	left := lipgloss.JoinVertical(lipgloss.Left, hostLines...)
 	right := lipgloss.JoinVertical(lipgloss.Left, append(nameLines, layoutLines...)...)
 	body := lipgloss.JoinHorizontal(lipgloss.Top, left, "    ", right)
+	if stacked {
+		body = lipgloss.JoinVertical(lipgloss.Left, left, "", right)
+	}
 
-	content := lipgloss.JoinVertical(lipgloss.Center,
-		title,
-		"",
-		body,
-		"",
-		lipgloss.JoinVertical(lipgloss.Left, preview...),
-		"",
-		lipgloss.JoinVertical(lipgloss.Left, help...),
-	)
+	footerLeft := strings.Join([]string{
+		keyHint(m.styles, "TAB", "name/layout"),
+		keyHint(m.styles, "ENTER", "create"),
+		keyHint(m.styles, "ESC", "cancel"),
+	}, "  ")
+	footer := renderStatusBar(m.styles, width, footerLeft,
+		m.styles.StatusCount.Render(layoutDisplayName(selected.Layout)))
 
-	return lipgloss.Place(
-		m.width,
-		m.height,
-		lipgloss.Center,
-		lipgloss.Center,
-		m.styles.FormContainer.Render(content),
-	)
+	parts := []string{top, crumb, "", body, ""}
+	if showPreview {
+		preview := []string{m.styles.Label.Render("Preview:"), ""}
+		preview = append(preview, renderLayoutPreview(selected.Layout)...)
+		parts = append(parts, lipgloss.JoinVertical(lipgloss.Left, preview...), "")
+	}
+	parts = append(parts, lipgloss.JoinVertical(lipgloss.Left, notes...))
+
+	content := lipgloss.JoinVertical(lipgloss.Left, parts...)
+	content = pinFooter(content, footer, height)
+
+	return m.styles.App.Width(width).Height(height).Render(content)
 }
 
 // renderLayoutPreview draws a small diagram of the chosen tmux layout.
