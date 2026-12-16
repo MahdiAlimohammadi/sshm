@@ -305,3 +305,63 @@ func TestSearchByUser(t *testing.T) {
 		t.Errorf("Expected 'server1' to match user search, got '%s'", m.filteredHosts[0].Name)
 	}
 }
+
+func TestSearchSupportsRegex(t *testing.T) {
+	m := createTestModel()
+	m.hosts = []config.SSHHost{
+		{Name: "web-1", Hostname: "10.0.0.1", User: "deploy"},
+		{Name: "web-2", Hostname: "10.0.0.2", User: "root"},
+		{Name: "db-1", Hostname: "10.0.0.3", User: "deploy"},
+	}
+
+	tests := []struct {
+		query string
+		want  []string
+	}{
+		{`^web-\d+$`, []string{"web-1", "web-2"}},
+		{`^(web|db)-1$`, []string{"db-1", "web-1"}},
+		{`^WEB-2$`, []string{"web-2"}},        // case-insensitive
+		{`deploy`, []string{"db-1", "web-1"}}, // still matches the user field
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.query, func(t *testing.T) {
+			got := m.filterHosts(tt.query)
+			if len(got) != len(tt.want) {
+				t.Fatalf("filterHosts(%q) returned %d hosts, want %d", tt.query, len(got), len(tt.want))
+			}
+			for i := range tt.want {
+				if got[i].Name != tt.want[i] {
+					t.Errorf("filterHosts(%q)[%d] = %q, want %q", tt.query, i, got[i].Name, tt.want[i])
+				}
+			}
+		})
+	}
+}
+
+func TestSearchFallsBackToLiteralForInvalidRegex(t *testing.T) {
+	term := newSearchTerm("web[")
+	if term.pattern != nil {
+		t.Error("invalid regex should fall back to a literal term")
+	}
+	if !term.matches("web[1]") {
+		t.Error("literal fallback did not match the query text")
+	}
+	if term.matches("web1") {
+		t.Error("literal fallback matched text containing a regex bracket")
+	}
+}
+
+func TestSearchTermsAreAnded(t *testing.T) {
+	m := createTestModel()
+	m.hosts = []config.SSHHost{
+		{Name: "web-1", Tags: []string{"prod"}},
+		{Name: "web-2", Tags: []string{"staging"}},
+		{Name: "db-1", Tags: []string{"prod"}},
+	}
+
+	got := m.filterHosts(`^web prod`)
+	if len(got) != 1 || got[0].Name != "web-1" {
+		t.Errorf("filterHosts(^web prod) = %v, want [web-1]", got)
+	}
+}

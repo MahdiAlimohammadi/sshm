@@ -3,6 +3,8 @@ package cmd
 import (
 	"strings"
 	"testing"
+
+	"github.com/Gu1llaum-3/sshm/internal/config"
 )
 
 func TestSearchCommand(t *testing.T) {
@@ -117,4 +119,51 @@ func isValidFormat(format string) bool {
 		}
 	}
 	return false
+}
+
+func TestFilterHostsRegex(t *testing.T) {
+	hosts := []config.SSHHost{
+		{Name: "web-1", Hostname: "10.0.0.1", User: "deploy"},
+		{Name: "web-2", Hostname: "10.0.0.2", User: "root"},
+		{Name: "db-1", Hostname: "10.0.0.3", Tags: []string{"prod"}},
+	}
+
+	tests := []struct {
+		name      string
+		query     string
+		tagsOnly  bool
+		namesOnly bool
+		want      int
+	}{
+		{"anchored regex", `^web-\d+$`, false, false, 2},
+		{"alternation", `^(web|db)-1$`, false, false, 2},
+		{"case-insensitive", `^WEB-2$`, false, false, 1},
+		{"user field is not searched", `deploy`, false, false, 0},
+		{"tags only", `prod`, true, false, 1},
+		{"names only ignores tags", `prod`, false, true, 0},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := filterHosts(hosts, tt.query, tt.tagsOnly, tt.namesOnly)
+			if len(got) != tt.want {
+				t.Errorf("filterHosts(%q) returned %d hosts, want %d", tt.query, len(got), tt.want)
+			}
+		})
+	}
+}
+
+func TestFilterHostsInvalidRegexFallsBackToLiteral(t *testing.T) {
+	hosts := []config.SSHHost{{Name: "web[1]"}}
+	if got := filterHosts(hosts, `web[`, false, false); len(got) != 1 {
+		t.Errorf("literal fallback returned %d hosts, want 1", len(got))
+	}
+
+	matcher := newSearchMatcher(`web[`)
+	if matcher.pattern != nil {
+		t.Error("invalid regex should use the literal fallback")
+	}
+	if !matcher.matches("web[1]") {
+		t.Error("literal fallback did not match the query text")
+	}
 }

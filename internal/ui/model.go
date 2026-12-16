@@ -3,7 +3,9 @@ package ui
 import (
 	"github.com/Gu1llaum-3/sshm/internal/config"
 	"github.com/Gu1llaum-3/sshm/internal/connectivity"
+	"github.com/Gu1llaum-3/sshm/internal/groups"
 	"github.com/Gu1llaum-3/sshm/internal/history"
+	"github.com/Gu1llaum-3/sshm/internal/tmux"
 	"github.com/Gu1llaum-3/sshm/internal/version"
 
 	"github.com/charmbracelet/bubbles/table"
@@ -42,6 +44,10 @@ const (
 	ViewPortForward
 	ViewHelp
 	ViewFileSelector
+	ViewTmux
+	ViewRecent
+	ViewGroups
+	ViewGroupForm
 )
 
 // PortForwardType defines the type of port forwarding
@@ -80,7 +86,10 @@ type Model struct {
 	historyManager *history.HistoryManager
 	pingManager    *connectivity.PingManager
 	sortMode       SortMode
-	configFile     string // Path to the SSH config file
+	configFile     string            // Path to the SSH config file
+	selectedHosts  []string          // hosts marked for a multi-host tmux session, in selection order
+	recentStore    *tmux.RecentStore // remembered multi-host tmux sessions
+	groupStore     *groups.Store     // saved named host groups
 
 	// Application configuration
 	appConfig *config.AppConfig
@@ -98,6 +107,12 @@ type Model struct {
 	portForwardForm  *portForwardModel
 	helpForm         *helpModel
 	fileSelectorForm *fileSelectorModel
+	tmuxForm         *tmuxFormModel
+	recentForm       *recentFormModel
+	groupsForm       *groupsModel
+	groupForm        *groupFormModel
+	groupFormOrigin  ViewMode
+	tmuxOrigin       ViewMode
 
 	// Terminal size and styles
 	width  int
@@ -123,21 +138,20 @@ func (m *Model) updateTableStyles() {
 	s := table.DefaultStyles()
 	s.Selected = m.styles.Selected
 
+	headerColor := lipgloss.Color(K9sBlue)
 	if m.searchMode {
-		// When in search mode, use secondary color for table header
-		s.Header = s.Header.
-			BorderStyle(lipgloss.NormalBorder()).
-			BorderForeground(lipgloss.Color(SecondaryColor)).
-			BorderBottom(true).
-			Bold(false)
-	} else {
-		// When table is focused, use primary color for table header
-		s.Header = s.Header.
-			BorderStyle(lipgloss.NormalBorder()).
-			BorderForeground(lipgloss.Color(PrimaryColor)).
-			BorderBottom(true).
-			Bold(false)
+		headerColor = lipgloss.Color(K9sMuted)
 	}
-
+	s.Header = s.Header.
+		BorderStyle(lipgloss.NormalBorder()).
+		BorderForeground(lipgloss.Color(K9sBorder)).
+		BorderBottom(true).
+		Foreground(headerColor).
+		Background(lipgloss.Color(K9sPanel)).
+		Bold(true)
+	// Cells must not set foreground, background or any other style: the table
+	// component highlights the selected row by applying Selected around the
+	// already-rendered cells, and any ANSI reset inside a cell would cancel
+	// that highlight. The app-level background and foreground apply instead.
 	m.table.SetStyles(s)
 }

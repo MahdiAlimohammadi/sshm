@@ -29,9 +29,10 @@ SSHM is a beautiful command-line tool that transforms how you manage and connect
 - **🎨 Beautiful TUI Interface** - Navigate your SSH hosts with an elegant, interactive terminal UI
 - **⚡ Quick Connect** - Connect to any host instantly through the TUI or the CLI with `sshm <host>`
 - **🔄 Port Forwarding** - Easy setup for Local, Remote, and Dynamic (SOCKS) forwarding with history persistence
+- **🧰 tmux Multi-Host Sessions** - Mark several hosts and open them side by side in one tmux window with the layout of your choice
 - **📝 Easy Management** - Add, edit, move, and manage SSH configurations seamlessly
 - **🏷️ Tag Support** - Organize your hosts with custom tags for better categorization; use the special `hidden` tag to exclude hosts from the list while keeping them connectable
-- **🔍 Smart Search** - Find hosts quickly with built-in filtering and search
+- **🔍 Smart Search** - Find hosts quickly with built-in filtering and case-insensitive regular expressions
 - **📝 Connectivity Status** - Color-coded SSH connectivity indicators, checked in the background when the TUI starts and on demand
 - **🔔 Smart Updates** - Automatic version checking with update notifications
 - **📈 Connection History** - Track your SSH connections with last login timestamps
@@ -88,18 +89,35 @@ Expand-Archive sshm-windows-amd64.zip -DestinationPath C:\tools\
 # Add C:\tools to your PATH environment variable
 ```
 
+The Unix installer also checks for `tmux`. It is optional: only the
+multi-host session feature needs it, and the installer prints the right
+install command for your package manager when it is missing.
+
+To install the code from a cloned checkout instead of the latest release —
+for example to test an unreleased branch — run the installer from the
+repository with `--from-source`:
+
+```bash
+bash install/unix.sh --from-source
+```
+
+This builds the current branch and requires Go 1.27+.
+
 ## 📖 Usage
 
 ### Interactive Mode
 
-Launch SSHM without arguments to enter the beautiful TUI interface:
+Launch SSHM without arguments to enter the TUI. The layout is inspired by
+[k9s](https://k9scli.io/): a top context bar, a breadcrumb line, a compact
+filter line, a dense host table and a status bar with the current key hints.
 
 ```bash
 sshm
 ```
 
 **Search (focused at startup):**
-- Type to filter hosts by name, hostname or tag
+- Type to filter hosts by name, hostname, user or tag
+- Search terms are case-insensitive regular expressions; a term that is not a valid regex (for example `web[`) is matched as plain text. Space-separated terms must all match: `^web- prod` finds production hosts whose name starts with `web-`.
 - `↑/↓` or `Ctrl+P/Ctrl+N` - Select a host without leaving the search
 - `Enter` - Connect to the selected host
 - `Esc` - Clear the search (quits when the search is empty)
@@ -107,6 +125,13 @@ sshm
 
 **Host table:**
 - `↑/↓` or `j/k` - Navigate hosts
+- `Space` - Mark/unmark the host for a tmux session
+- `Ctrl+A` - Mark every listed host
+- `Ctrl+X` - Clear all marks
+- `t` - Open the marked hosts in tmux (layout picker)
+- `R` - Reopen one of the recent tmux sessions
+- `g` - Open saved host groups
+- `G` - Create a group from the marked hosts
 - `Enter` - Connect to selected host
 - `a` - Add new host
 - `e` - Edit selected host
@@ -115,6 +140,7 @@ sshm
 - `f` - Port forwarding setup
 - `p` - Check the status of all hosts again
 - `H` - Toggle hidden hosts visibility
+- `?` or `h` - Show help
 - `q` - Quit
 - `/` or `Tab` - Back to the search
 
@@ -123,6 +149,77 @@ sshm
 - 🟡 **Connecting** - Currently checking host connectivity
 - 🔴 **Offline** - Host is unreachable or SSH connection failed
 - ⚫ **Unknown** - Connectivity status not yet determined
+
+### tmux Multi-Host Sessions
+
+SSHM can open several hosts at once in a single tmux window, which is handy
+for checking a web cluster or comparing logs on several servers:
+
+1. Search for a host, then press `Tab` to move to the table.
+2. Move with `↑/↓` and press `Space` to mark each host you want. The mark is
+   kept while you refine the search, so you can build a selection from
+   several searches. `Ctrl+A` marks every listed host and `Ctrl+X` clears the
+   marks.
+3. Press `t` (or `Ctrl+T` while the search is focused) to open the layout
+   picker.
+4. Optionally type a session name. The name field is focused first and shows
+   the automatic name (`sshm-<first-host>`) as a placeholder, so leaving it
+   empty keeps that name. Press `Tab` to move between the name field and the
+   layout list.
+5. Choose a layout with `↑/↓` and press `Enter`. SSHM starts a tmux session
+   with one pane per host, connects each pane with `ssh` and attaches you to
+   it.
+
+Available layouts:
+
+| Layout | Result |
+| --- | --- |
+| `tiled` | even grid, best for many hosts |
+| `even-horizontal` | side-by-side columns |
+| `even-vertical` | stacked rows |
+| `main-horizontal` | first host on top, the others below |
+| `main-vertical` | first host on the left, the others on the right |
+
+The first marked host gets pane 0, so it becomes the main pane with the
+`main-*` layouts. Each pane border shows the host name. The tmux session uses
+the name you typed, or `sshm-<first-host>` (for example `sshm-web-1`) when the
+field is left empty. Characters tmux does not accept in session names are
+replaced with dashes, and a numeric suffix is added if the name is already
+taken.
+
+After you detach from tmux (`Ctrl+B`, then `d`), you are back in the SSHM list;
+re-attach later with `tmux attach -t sshm-web-1`. When SSHM itself runs inside
+a tmux pane, it switches that client to the new session instead of nesting a
+second client. tmux must be installed and available in your `PATH`.
+
+SSHM remembers the last **10** tmux sessions you create (hosts, layout and
+session name). Press `R` from the host table to open the recent sessions
+picker, choose an entry with `↑/↓` and press `Enter` to reopen it. The list is
+stored in `~/.config/sshm/recent_tmux_sessions.json`. Change the number of
+remembered sessions with `recent_tmux_sessions` in `config.json` (set it to `0`
+to disable the list).
+
+### Host Groups
+
+Groups are named sets of hosts for the machines you usually connect to
+together, such as a web cluster or all database replicas.
+
+1. In the host table, mark the hosts with `Space` (`Ctrl+A` marks every listed
+   host).
+2. Press `G` to create a group, type a name and press `Enter`. The form lists
+   every visible host: `Tab` switches between the name and the host list,
+   `Space` toggles a host, `Ctrl+A` selects all and `Ctrl+X` clears the
+   selection.
+3. Press `g` to open the groups list at any time. From there:
+   - `Enter` - open every host in the group with the tmux layout picker
+   - `a` - create another group
+   - `e` - edit the selected group (name and hosts)
+   - `d` - delete the selected group (then `y` to confirm)
+   - `Esc` - back to the host table
+
+Groups are stored in `~/.config/sshm/groups.json`. When you open a group, its
+name is pre-filled as the tmux session name, and the remembered-session list
+from the previous section keeps it handy.
 
 **Sorting & Filtering:**
 - `s` - Switch between sorting modes (name ↔ last login)
@@ -271,8 +368,13 @@ sshm move my-server
 # Move host with custom SSH config file (requires Include directives)
 sshm move my-server -c /path/to/custom/ssh_config
 
-# Search for hosts (interactive filter)
+# Search for hosts from the CLI (no query lists everything)
 sshm search
+
+# Search from the CLI (the query is a case-insensitive regex)
+sshm search '^web-[0-9]+$'
+sshm search --tags '^prod'
+sshm search --names 'server-(01|02)'
 
 # Print machine-readable info (JSON) for scripting
 sshm info prod-server
@@ -700,6 +802,7 @@ SSHM supports a configuration file to customize its behavior, including key bind
   "check_for_updates": false,
   "focus_search_on_start": false,
   "ping_on_start": false,
+  "recent_tmux_sessions": 10,
   "key_bindings": {
     "quit_keys": ["q", "ctrl+c"],
     "disable_esc_quit": true
@@ -711,6 +814,7 @@ SSHM supports a configuration file to customize its behavior, including key bind
 - **check_for_updates**: Boolean to enable or disable the automatic update check at startup. Default: `true`. Set to `false` on air-gapped or offline machines to avoid connection delays.
 - **focus_search_on_start**: Boolean to choose where the focus is when the TUI starts. Default: `true` (the search bar). Set to `false` to start on the host table; the `-s` / `--search` flag still starts on the search bar.
 - **ping_on_start**: Boolean to check the status of every visible host when the TUI starts. Default: `true`. Set to `false` to check only when you press `p` (for example with many hosts, or hosts behind a slow ProxyJump).
+- **recent_tmux_sessions**: Integer number of multi-host tmux sessions remembered for the `R` recent-sessions picker. Default: `10`. Set to `0` to disable remembering sessions.
 - **quit_keys**: Array of keys that will quit the application. Default: `["q", "ctrl+c"]`
 - **disable_esc_quit**: Boolean flag to disable ESC key from quitting the application. Default: `false`
 

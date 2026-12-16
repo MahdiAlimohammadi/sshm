@@ -8,6 +8,8 @@ import (
 
 	"github.com/Gu1llaum-3/sshm/internal/config"
 	"github.com/Gu1llaum-3/sshm/internal/connectivity"
+	"github.com/Gu1llaum-3/sshm/internal/groups"
+	"github.com/Gu1llaum-3/sshm/internal/tmux"
 	"github.com/Gu1llaum-3/sshm/internal/version"
 
 	"github.com/charmbracelet/bubbles/textinput"
@@ -20,6 +22,7 @@ type (
 	versionCheckMsg *version.UpdateInfo
 	versionErrorMsg error
 	errorMsg        string
+	tmuxDoneMsg     struct{ err error }
 )
 
 // startPingAllCmd creates a command to ping all hosts concurrently
@@ -101,8 +104,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.ready = true
 
 		// Update table height and columns based on new window size
-		m.updateTableHeight()
-		m.updateTableColumns()
+		m.searchInput.Width = max(m.width-8, 12)
+		m.updateTableStyles()
+		m.updateTableRows()
 
 		// Update sub-forms if they exist
 		if m.addForm != nil {
@@ -119,6 +123,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.moveForm.width = m.width
 			m.moveForm.height = m.height
 			m.moveForm.styles = m.styles
+			if m.moveForm.fileSelector != nil {
+				m.moveForm.fileSelector.width = m.width
+				m.moveForm.fileSelector.height = m.height
+				m.moveForm.fileSelector.styles = m.styles
+			}
 		}
 		if m.infoForm != nil {
 			m.infoForm.width = m.width
@@ -139,6 +148,26 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.fileSelectorForm.width = m.width
 			m.fileSelectorForm.height = m.height
 			m.fileSelectorForm.styles = m.styles
+		}
+		if m.tmuxForm != nil {
+			m.tmuxForm.width = m.width
+			m.tmuxForm.height = m.height
+			m.tmuxForm.styles = m.styles
+		}
+		if m.recentForm != nil {
+			m.recentForm.width = m.width
+			m.recentForm.height = m.height
+			m.recentForm.styles = m.styles
+		}
+		if m.groupsForm != nil {
+			m.groupsForm.width = m.width
+			m.groupsForm.height = m.height
+			m.groupsForm.styles = m.styles
+		}
+		if m.groupForm != nil {
+			m.groupForm.width = m.width
+			m.groupForm.height = m.height
+			m.groupForm.styles = m.styles
 		}
 		return m, nil
 
@@ -387,10 +416,145 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// Close help: return to list view
 		m.viewMode = ViewList
 		m.helpForm = nil
-		m.table.Focus()
+		m.focusTable()
+		return m, nil
+
+	case tmuxSubmitMsg:
+		if len(msg.hosts) == 0 {
+			m.viewMode = ViewList
+			m.tmuxForm = nil
+			m.recentForm = nil
+			if m.searchMode {
+				m.searchInput.Focus()
+			} else {
+				m.table.Focus()
+			}
+			return m, nil
+		}
+
+		// Record the connections in history before attaching.
+		if m.historyManager != nil {
+			for _, host := range msg.hosts {
+				if err := m.historyManager.RecordConnection(host); err != nil {
+					fmt.Printf("Warning: Could not record connection history for %s: %v\n", host, err)
+				}
+			}
+		}
+
+		baseName := tmux.SessionName(msg.hosts, msg.sessionName)
+		session := tmux.UniqueSessionName(baseName)
+		if m.recentStore != nil {
+			// Save the base name so reopening reuses the same name and gets a
+			// fresh suffix only when the previous tmux session is still alive.
+			if err := m.recentStore.Add(tmux.RecentSession{
+				Name:   baseName,
+				Hosts:  msg.hosts,
+				Layout: msg.layout,
+			}); err != nil {
+				fmt.Printf("Warning: Could not remember tmux session: %v\n", err)
+			}
+		}
+		tmuxCmd := tmux.Command(msg.hosts, msg.layout, session, m.configFile)
+
+		m.tmuxForm = nil
+		m.recentForm = nil
+		m.viewMode = ViewList
+		m.focusTable()
+
+		return m, tea.ExecProcess(tmuxCmd, func(err error) tea.Msg {
+			return tmuxDoneMsg{err: err}
+		})
+
+	case tmuxDoneMsg:
+		// Back from tmux: keep the marks when it failed so the user can retry.
+		if msg.err != nil {
+			return m, m.flashError(fmt.Sprintf("tmux: %v", msg.err))
+		}
+		m.selectedHosts = nil
+		m.updateTableRows()
+		return m, nil
+
+	case tmuxCancelMsg:
+		// Cancel: return to where the tmux picker was opened from
+		m.viewMode = ViewList
+		m.tmuxForm = nil
+		m.recentForm = nil
+		if m.tmuxOrigin == ViewGroups && m.groupStore != nil {
+			m.tmuxOrigin = ViewList
+			m.refreshGroups("")
+			m.viewMode = ViewGroups
+			return m, nil
+		}
+		m.tmuxOrigin = ViewList
+		if m.searchMode {
+			m.searchInput.Focus()
+		} else {
+			m.table.Focus()
+		}
+		return m, nil
+
+	case groupsCloseMsg:
+		m.viewMode = ViewList
+		m.groupsForm = nil
+		m.focusTable()
+		return m, nil
+
+	case groupOpenMsg:
+		return m.openGroupInTmux(msg.group)
+
+	case groupCreateMsg:
+		return m.openGroupForm("", nil, "", ViewGroups)
+
+	case groupEditMsg:
+		return m.openGroupForm(msg.group.Name, msg.group.Hosts, msg.group.Name, ViewGroups)
+
+	case groupDeleteMsg:
+		if m.groupStore == nil {
+			return m, m.flashError("Groups are not available.")
+		}
+		if err := m.groupStore.Delete(msg.name); err != nil {
+			return m, m.flashError(fmt.Sprintf("Could not delete group: %v", err))
+		}
+		m.refreshGroups(fmt.Sprintf("Deleted %q", msg.name))
+		m.viewMode = ViewGroups
+		return m, nil
+
+	case groupFormCancelMsg:
+		m.groupForm = nil
+		if m.groupFormOrigin == ViewGroups {
+			m.refreshGroups("")
+			m.viewMode = ViewGroups
+			return m, nil
+		}
+		m.viewMode = ViewList
+		m.focusTable()
+		return m, nil
+
+	case groupSaveMsg:
+		if m.groupStore == nil {
+			if m.groupForm != nil {
+				m.groupForm.invalid = "Groups are not available."
+			}
+			return m, nil
+		}
+		if err := m.groupStore.Update(msg.previous, msg.group); err != nil {
+			if m.groupForm != nil {
+				m.groupForm.invalid = err.Error()
+			}
+			return m, nil
+		}
+		m.groupForm = nil
+		m.refreshGroups(fmt.Sprintf("Saved %q", msg.group.Name))
+		m.viewMode = ViewGroups
 		return m, nil
 
 	case tea.KeyMsg:
+		// Top-level pillars share one navigation model: 1/2/3 jump straight
+		// to hosts, groups or recent, and left/right cycle between them.
+		if updated, navCmd, handled := m.handleSectionNavigation(msg); handled {
+			return updated, navCmd
+		}
+
 		// Handle view-specific key presses
 		switch m.viewMode {
 		case ViewAdd:
@@ -442,6 +606,34 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.fileSelectorForm = newForm
 				return m, cmd
 			}
+		case ViewTmux:
+			if m.tmuxForm != nil {
+				var newForm *tmuxFormModel
+				newForm, cmd = m.tmuxForm.Update(msg)
+				m.tmuxForm = newForm
+				return m, cmd
+			}
+		case ViewRecent:
+			if m.recentForm != nil {
+				var newForm *recentFormModel
+				newForm, cmd = m.recentForm.Update(msg)
+				m.recentForm = newForm
+				return m, cmd
+			}
+		case ViewGroups:
+			if m.groupsForm != nil {
+				var newForm *groupsModel
+				newForm, cmd = m.groupsForm.Update(msg)
+				m.groupsForm = newForm
+				return m, cmd
+			}
+		case ViewGroupForm:
+			if m.groupForm != nil {
+				var newForm *groupFormModel
+				newForm, cmd = m.groupForm.Update(msg)
+				m.groupForm = newForm
+				return m, cmd
+			}
 		case ViewList:
 			// Handle list view keys
 			return m.handleListViewKeys(msg)
@@ -449,6 +641,110 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 
 	return m, cmd
+}
+
+// dashboardSections is the left-to-right order of the top-level pillars.
+var dashboardSections = []ViewMode{ViewList, ViewGroups, ViewRecent}
+
+// handleSectionNavigation routes the global pillar keys. It returns handled
+// false whenever the key belongs to the active view instead, so the normal
+// key handling (search input, forms, dialogs) keeps working.
+func (m Model) handleSectionNavigation(msg tea.KeyMsg) (tea.Model, tea.Cmd, bool) {
+	if m.deleteMode {
+		return m, nil, false
+	}
+	switch m.viewMode {
+	case ViewList:
+		// Digits are part of a search query while the filter has focus.
+		if m.searchMode {
+			return m, nil, false
+		}
+	case ViewGroups:
+		if m.groupsForm != nil &&
+			(m.groupsForm.confirmDelete != "" || m.groupsForm.isFiltering()) {
+			return m, nil, false
+		}
+	case ViewRecent:
+		if m.recentForm != nil && m.recentForm.isFiltering() {
+			return m, nil, false
+		}
+	default:
+		return m, nil, false
+	}
+
+	key := msg.String()
+	target := m.viewMode
+	switch key {
+	case "1":
+		target = ViewList
+	case "2":
+		target = ViewGroups
+	case "3":
+		target = ViewRecent
+	case "left":
+		target = m.adjacentSection(-1)
+	case "right":
+		target = m.adjacentSection(1)
+	default:
+		return m, nil, false
+	}
+
+	updated, cmd := m.switchSection(target)
+	return updated, cmd, true
+}
+
+// adjacentSection returns the pillar before or after the active one, wrapping
+// around so left/right always move somewhere.
+func (m Model) adjacentSection(delta int) ViewMode {
+	current := 0
+	for i, section := range dashboardSections {
+		if section == m.viewMode {
+			current = i
+			break
+		}
+	}
+	next := (current + delta + len(dashboardSections)) % len(dashboardSections)
+	return dashboardSections[next]
+}
+
+// switchSection activates one of the three pillars, reloading its data while
+// keeping the cursor position the user had in that section.
+func (m Model) switchSection(target ViewMode) (tea.Model, tea.Cmd) {
+	if target == m.viewMode {
+		return m, nil
+	}
+	switch target {
+	case ViewGroups:
+		if m.groupStore == nil {
+			return m, m.flashError("Groups are not available.")
+		}
+		m.refreshGroups("")
+		m.viewMode = ViewGroups
+		return m, nil
+	case ViewRecent:
+		if m.recentStore == nil {
+			return m, m.flashError("Recent tmux sessions are not available.")
+		}
+		m.refreshRecent()
+		m.viewMode = ViewRecent
+		return m, nil
+	case ViewList:
+		m.viewMode = ViewList
+		m.focusTable()
+		return m, nil
+	}
+	return m, nil
+}
+
+// refreshRecent reloads remembered sessions into the recent pillar.
+func (m *Model) refreshRecent() {
+	if m.recentStore == nil {
+		return
+	}
+	if m.recentForm == nil {
+		m.recentForm = NewRecentForm(nil, m.styles, m.width, m.height)
+	}
+	m.recentForm.setSessions(m.recentStore.List())
 }
 
 func (m Model) handleListViewKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
@@ -490,11 +786,13 @@ func (m Model) handleListViewKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if m.searchMode {
 			// Move the selection while the focus stays in the search input
 			m.table.MoveUp(1)
+			m.updateTableRows()
 			return m, nil
 		}
 	case "down", "ctrl+n":
 		if m.searchMode {
 			m.table.MoveDown(1)
+			m.updateTableRows()
 			return m, nil
 		}
 	case "tab":
@@ -525,13 +823,13 @@ func (m Model) handleListViewKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 			// Refresh the hosts list
-			var hosts []config.SSHHost
+			var parsedHosts []config.SSHHost
 			var parseErr error
 
 			if m.configFile != "" {
-				hosts, parseErr = config.ParseSSHConfigFile(m.configFile)
+				parsedHosts, parseErr = config.ParseSSHConfigFile(m.configFile)
 			} else {
-				hosts, parseErr = config.ParseSSHConfig()
+				parsedHosts, parseErr = config.ParseSSHConfig()
 			}
 
 			if parseErr != nil {
@@ -541,8 +839,11 @@ func (m Model) handleListViewKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.table.Focus()
 				return m, nil
 			}
-			m.allHosts = hosts
-			m.hosts = m.sortHosts(m.applyVisibilityFilter(hosts))
+			if m.deleteHost != nil {
+				m.removeSelectedHost(m.deleteHost.Name)
+			}
+			m.allHosts = parsedHosts
+			m.hosts = m.sortHosts(m.applyVisibilityFilter(parsedHosts))
 
 			// Reapply search filter if there is one active
 			if m.searchInput.Value() != "" {
@@ -559,12 +860,58 @@ func (m Model) handleListViewKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		} else if cmd := m.connectToSelectedHost(); cmd != nil {
 			return m, cmd
 		}
+	case " ":
+		if !m.searchMode && !m.deleteMode {
+			// Mark/unmark the selected host for a tmux session
+			if name, ok := m.currentHostName(); ok {
+				m.toggleHostSelection(name)
+				m.updateTableRows()
+			}
+			return m, nil
+		}
+	case "ctrl+a":
+		if !m.searchMode && !m.deleteMode {
+			// Mark every listed host
+			m.selectAllFilteredHosts()
+			m.updateTableRows()
+			return m, nil
+		}
+	case "ctrl+x":
+		if !m.searchMode && !m.deleteMode {
+			// Clear all marks
+			m.selectedHosts = nil
+			m.updateTableRows()
+			return m, nil
+		}
+	case "t":
+		if !m.searchMode && !m.deleteMode {
+			return m.openTmuxForm()
+		}
+	case "R":
+		if !m.searchMode && !m.deleteMode {
+			return m.openRecentSessions()
+		}
+	case "g":
+		if !m.searchMode && !m.deleteMode {
+			return m.openGroups()
+		}
+	case "G":
+		if !m.searchMode && !m.deleteMode {
+			if m.groupStore == nil {
+				return m, m.flashError("Groups are not available.")
+			}
+			if len(m.selectedHosts) == 0 {
+				return m, m.flashError("Mark hosts with Space first (Ctrl+A marks all).")
+			}
+			return m.openGroupForm("", append([]string(nil), m.selectedHosts...), "", ViewList)
+		}
+	case "ctrl+t":
+		// Also reachable while typing a search
+		return m.openTmuxForm()
 	case "e":
 		if !m.searchMode && !m.deleteMode {
 			// Edit the selected host
-			selected := m.table.SelectedRow()
-			if len(selected) > 0 {
-				hostName := extractHostNameFromTableRow(selected[0]) // Extract hostname from first column
+			if hostName, ok := m.currentHostName(); ok {
 				editForm, err := NewEditForm(hostName, m.styles, m.width, m.height, m.configFile)
 				if err != nil {
 					// Handle error - could show in UI
@@ -578,9 +925,7 @@ func (m Model) handleListViewKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "m":
 		if !m.searchMode && !m.deleteMode {
 			// Move the selected host to another config file
-			selected := m.table.SelectedRow()
-			if len(selected) > 0 {
-				hostName := extractHostNameFromTableRow(selected[0]) // Extract hostname from first column
+			if hostName, ok := m.currentHostName(); ok {
 				moveForm, err := NewMoveForm(hostName, m.styles, m.width, m.height, m.configFile)
 				if err != nil {
 					// Show error message to user
@@ -599,9 +944,7 @@ func (m Model) handleListViewKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "i":
 		if !m.searchMode && !m.deleteMode {
 			// Show info for the selected host
-			selected := m.table.SelectedRow()
-			if len(selected) > 0 {
-				hostName := extractHostNameFromTableRow(selected[0]) // Extract hostname from first column
+			if hostName, ok := m.currentHostName(); ok {
 				infoForm, err := NewInfoForm(hostName, m.styles, m.width, m.height, m.configFile)
 				if err != nil {
 					// Handle error - could show in UI
@@ -672,15 +1015,13 @@ func (m Model) handleListViewKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "f":
 		if !m.searchMode && !m.deleteMode {
 			// Port forwarding for the selected host
-			selected := m.table.SelectedRow()
-			if len(selected) > 0 {
-				hostName := extractHostNameFromTableRow(selected[0]) // Extract hostname from first column
+			if hostName, ok := m.currentHostName(); ok {
 				m.portForwardForm = NewPortForwardForm(hostName, m.styles, m.width, m.height, m.configFile, m.historyManager)
 				m.viewMode = ViewPortForward
 				return m, textinput.Blink
 			}
 		}
-	case "h":
+	case "h", "?":
 		if !m.searchMode && !m.deleteMode {
 			// Show help
 			m.helpForm = NewHelpForm(m.styles, m.width, m.height)
@@ -750,7 +1091,12 @@ func (m Model) handleListViewKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.applySearchFilter()
 		}
 	} else {
+		before := m.table.Cursor()
 		m.table, cmd = m.table.Update(msg)
+		if m.table.Cursor() != before {
+			// Redraw the cursor arrow on the newly selected row.
+			m.updateTableRows()
+		}
 	}
 
 	return m, cmd
@@ -773,8 +1119,15 @@ func (m *Model) applySearchFilter() {
 	} else {
 		m.filteredHosts = m.sortHosts(m.hosts)
 	}
+	// Rebuild the rows first so the cursor can be clamped to the new result
+	// set, then select the first match and redraw its cursor marker.
 	m.updateTableRows()
-	m.table.SetCursor(0)
+	if len(m.filteredHosts) > 0 {
+		m.table.SetCursor(0)
+	} else {
+		m.table.SetCursor(-1)
+	}
+	m.updateTableRows()
 }
 
 // focusTable gives the keyboard focus back to the host table
@@ -785,14 +1138,108 @@ func (m *Model) focusTable() {
 	m.table.Focus()
 }
 
+// flashError shows a temporary error banner in the list view.
+func (m *Model) flashError(message string) tea.Cmd {
+	m.errorMessage = message
+	m.showingError = true
+	return func() tea.Msg {
+		time.Sleep(3 * time.Second)
+		return errorMsg("clear")
+	}
+}
+
+// openTmuxForm opens the layout picker for the marked hosts, falling back to
+// the host under the cursor when nothing is marked.
+func (m Model) openTmuxForm() (tea.Model, tea.Cmd) {
+	if m.deleteMode {
+		return m, nil
+	}
+	if !tmux.Available() {
+		return m, m.flashError("tmux was not found in PATH; install tmux to use multi-host sessions.")
+	}
+	hosts := append([]string(nil), m.selectedHosts...)
+	if len(hosts) == 0 {
+		if name, ok := m.currentHostName(); ok {
+			hosts = []string{name}
+		}
+	}
+	if len(hosts) == 0 {
+		return m, m.flashError("No host to open in tmux.")
+	}
+	m.tmuxOrigin = ViewList
+	m.tmuxForm = NewTmuxForm(hosts, m.styles, m.width, m.height)
+	m.viewMode = ViewTmux
+	return m, m.tmuxForm.Init()
+}
+
+// openRecentSessions opens the picker of remembered multi-host tmux sessions.
+func (m Model) openRecentSessions() (tea.Model, tea.Cmd) {
+	if !tmux.Available() {
+		return m, m.flashError("tmux was not found in PATH; install tmux to use multi-host sessions.")
+	}
+	if m.recentStore == nil {
+		return m, m.flashError("Recent tmux sessions are not available.")
+	}
+	m.recentForm = NewRecentForm(m.recentStore.List(), m.styles, m.width, m.height)
+	m.viewMode = ViewRecent
+	return m, nil
+}
+
+// openGroups opens the saved host groups list.
+func (m Model) openGroups() (tea.Model, tea.Cmd) {
+	if m.groupStore == nil {
+		return m, m.flashError("Groups are not available.")
+	}
+	m.groupsForm = NewGroupsForm(m.groupStore.List(), m.styles, m.width, m.height)
+	m.viewMode = ViewGroups
+	return m, nil
+}
+
+// openGroupForm opens the create/edit form for a group.
+func (m Model) openGroupForm(name string, selected []string, previous string, origin ViewMode) (tea.Model, tea.Cmd) {
+	if m.groupStore == nil {
+		return m, m.flashError("Groups are not available.")
+	}
+	m.groupForm = NewGroupForm(name, m.hosts, selected, previous, m.styles, m.width, m.height)
+	m.groupFormOrigin = origin
+	m.viewMode = ViewGroupForm
+	return m, m.groupForm.Init()
+}
+
+// openGroupInTmux opens the layout picker for every host in a group.
+func (m Model) openGroupInTmux(group groups.Group) (tea.Model, tea.Cmd) {
+	if !tmux.Available() {
+		return m, m.flashError("tmux was not found in PATH; install tmux to use multi-host sessions.")
+	}
+	if len(group.Hosts) == 0 {
+		return m, m.flashError(fmt.Sprintf("Group %q has no hosts.", group.Name))
+	}
+	m.tmuxOrigin = ViewGroups
+	m.tmuxForm = NewTmuxFormFor(group.Hosts, group.Name, m.styles, m.width, m.height)
+	m.viewMode = ViewTmux
+	return m, m.tmuxForm.Init()
+}
+
+// refreshGroups reloads the groups list after a save or delete.
+func (m *Model) refreshGroups(message string) {
+	if m.groupStore == nil {
+		return
+	}
+	if m.groupsForm == nil {
+		m.groupsForm = NewGroupsForm(nil, m.styles, m.width, m.height)
+	}
+	m.groupsForm.setGroups(m.groupStore.List())
+	m.groupsForm.message = message
+	m.groupsForm.confirmDelete = ""
+}
+
 // connectToSelectedHost records the selected host in the history and returns
 // the command that runs ssh on it, or nil when no host is selected
 func (m Model) connectToSelectedHost() tea.Cmd {
-	selected := m.table.SelectedRow()
-	if len(selected) == 0 {
+	hostName, ok := m.currentHostName()
+	if !ok {
 		return nil
 	}
-	hostName := extractHostNameFromTableRow(selected[0]) // Extract hostname from first column
 
 	// Record the connection in history
 	if m.historyManager != nil {

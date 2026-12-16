@@ -181,7 +181,11 @@ func (m *portForwardModel) Update(msg tea.Msg) (*portForwardModel, tea.Cmd) {
 		}
 	}
 
-	// Update the focused input
+	// Update the focused input. The forward type field is display-only and
+	// changed with left/right, so typing must not edit it.
+	if m.focused == pfTypeInput {
+		return m, nil
+	}
 	m.inputs[m.focused], cmd = m.inputs[m.focused].Update(msg)
 	return m, cmd
 }
@@ -214,152 +218,119 @@ func (m *portForwardModel) updateInputVisibility() {
 }
 
 func (m *portForwardModel) View() string {
-	var sections []string
-
-	// Title
-	title := m.styles.Header.Render("🔗 Port Forwarding Setup")
-	sections = append(sections, title)
-
-	// Host info
-	hostInfo := fmt.Sprintf("Host: %s", m.hostName)
-	sections = append(sections, m.styles.HelpText.Render(hostInfo))
-
-	// Error message
-	if m.err != "" {
-		sections = append(sections, m.styles.Error.Render("Error: "+m.err))
+	width := m.width
+	height := m.height
+	if width <= 0 {
+		width = 80
+	}
+	if height <= 0 {
+		height = 24
 	}
 
-	// Form fields
-	var fields []string
-
-	// Forward type
-	typeLabel := "Forward Type:"
-	if m.focused == pfTypeInput {
-		typeLabel = m.styles.FocusedLabel.Render(typeLabel)
+	configLabel := m.configFile
+	if configLabel == "" {
+		configLabel = "~/.ssh/config"
 	} else {
-		typeLabel = m.styles.Label.Render(typeLabel)
+		configLabel = formatConfigFile(configLabel)
 	}
-	fields = append(fields, typeLabel)
-	fields = append(fields, m.inputs[pfTypeInput].View())
-	fields = append(fields, m.styles.HelpText.Render("Use ←/→ to change type"))
+	top := renderTopBar(m.styles, width, "forward", configLabel)
+	crumb := renderBreadcrumb(m.styles, width, "Port forwarding", m.hostName)
 
+	labelWidth := min(18, max(14, width/3))
+	inputWidth := max(8, width-labelWidth-6)
+	for i := range m.inputs {
+		m.inputs[i].Width = inputWidth
+	}
+
+	var lines []string
+	if m.err != "" {
+		for _, part := range wrapText("✖ "+m.err, max(width-3, 8)) {
+			lines = append(lines, m.styles.ErrorText.Render(" "+part))
+		}
+	}
+
+	var description string
 	switch m.forwardType {
 	case LocalForward:
-		fields = append(fields, "")
-		fields = append(fields, m.styles.HelpText.Render("Local forwarding: ssh -L [bind_address:]local_port:remote_host:remote_port"))
-		fields = append(fields, "")
-
-		// Local port
-		localPortLabel := "Local Port:"
-		if m.focused == pfLocalPortInput {
-			localPortLabel = m.styles.FocusedLabel.Render(localPortLabel)
-		} else {
-			localPortLabel = m.styles.Label.Render(localPortLabel)
-		}
-		fields = append(fields, localPortLabel)
-		fields = append(fields, m.inputs[pfLocalPortInput].View())
-
-		// Remote host
-		remoteHostLabel := "Remote Host:"
-		if m.focused == pfRemoteHostInput {
-			remoteHostLabel = m.styles.FocusedLabel.Render(remoteHostLabel)
-		} else {
-			remoteHostLabel = m.styles.Label.Render(remoteHostLabel)
-		}
-		fields = append(fields, remoteHostLabel)
-		fields = append(fields, m.inputs[pfRemoteHostInput].View())
-
-		// Remote port
-		remotePortLabel := "Remote Port:"
-		if m.focused == pfRemotePortInput {
-			remotePortLabel = m.styles.FocusedLabel.Render(remotePortLabel)
-		} else {
-			remotePortLabel = m.styles.Label.Render(remotePortLabel)
-		}
-		fields = append(fields, remotePortLabel)
-		fields = append(fields, m.inputs[pfRemotePortInput].View())
-
+		description = "Local forwarding: ssh -L [bind_address:]local_port:remote_host:remote_port"
 	case RemoteForward:
-		fields = append(fields, "")
-		fields = append(fields, m.styles.HelpText.Render("Remote forwarding: ssh -R [bind_address:]remote_port:local_host:local_port"))
-		fields = append(fields, "")
-
-		// Remote port
-		remotePortLabel := "Remote Port:"
-		if m.focused == pfLocalPortInput {
-			remotePortLabel = m.styles.FocusedLabel.Render(remotePortLabel)
-		} else {
-			remotePortLabel = m.styles.Label.Render(remotePortLabel)
-		}
-		fields = append(fields, remotePortLabel)
-		fields = append(fields, m.inputs[pfLocalPortInput].View())
-
-		// Local host
-		localHostLabel := "Local Host:"
-		if m.focused == pfRemoteHostInput {
-			localHostLabel = m.styles.FocusedLabel.Render(localHostLabel)
-		} else {
-			localHostLabel = m.styles.Label.Render(localHostLabel)
-		}
-		fields = append(fields, localHostLabel)
-		fields = append(fields, m.inputs[pfRemoteHostInput].View())
-
-		// Local port
-		localPortLabel := "Local Port:"
-		if m.focused == pfRemotePortInput {
-			localPortLabel = m.styles.FocusedLabel.Render(localPortLabel)
-		} else {
-			localPortLabel = m.styles.Label.Render(localPortLabel)
-		}
-		fields = append(fields, localPortLabel)
-		fields = append(fields, m.inputs[pfRemotePortInput].View())
-
+		description = "Remote forwarding: ssh -R [bind_address:]remote_port:local_host:local_port"
 	case DynamicForward:
-		fields = append(fields, "")
-		fields = append(fields, m.styles.HelpText.Render("Dynamic forwarding (SOCKS proxy): ssh -D [bind_address:]port"))
-		fields = append(fields, "")
+		description = "Dynamic forwarding (SOCKS proxy): ssh -D [bind_address:]port"
+	}
+	for _, part := range wrapText(description, max(width-4, 8)) {
+		lines = append(lines, m.styles.HelpText.Render(" "+part))
+	}
 
-		// SOCKS port
-		socksPortLabel := "SOCKS Port:"
-		if m.focused == pfLocalPortInput {
-			socksPortLabel = m.styles.FocusedLabel.Render(socksPortLabel)
-		} else {
-			socksPortLabel = m.styles.Label.Render(socksPortLabel)
+	type fieldSpec struct {
+		index int
+		label string
+	}
+	specs := []fieldSpec{{pfTypeInput, "Forward Type"}}
+	switch m.forwardType {
+	case LocalForward:
+		specs = append(specs,
+			fieldSpec{pfLocalPortInput, "Local Port"},
+			fieldSpec{pfRemoteHostInput, "Remote Host"},
+			fieldSpec{pfRemotePortInput, "Remote Port"})
+	case RemoteForward:
+		specs = append(specs,
+			fieldSpec{pfLocalPortInput, "Remote Port"},
+			fieldSpec{pfRemoteHostInput, "Local Host"},
+			fieldSpec{pfRemotePortInput, "Local Port"})
+	case DynamicForward:
+		specs = append(specs, fieldSpec{pfLocalPortInput, "SOCKS Port"})
+	}
+	specs = append(specs, fieldSpec{pfBindAddressInput, "Bind Address"})
+
+	focusStart, focusEnd := 0, 0
+	for _, spec := range specs {
+		focused := m.focused == spec.index
+		start := len(lines)
+		lines = append(lines,
+			inlineFormRow(m.styles, width, labelWidth, spec.label, focused, m.inputs[spec.index].View()))
+		if focused && spec.index == pfTypeInput {
+			lines = append(lines, m.styles.HelpText.Render(
+				"  "+truncateText("use ←/→ to change the forward type", max(width-3, 8))))
 		}
-		fields = append(fields, socksPortLabel)
-		fields = append(fields, m.inputs[pfLocalPortInput].View())
+		if focused {
+			focusStart, focusEnd = start, len(lines)-1
+		}
 	}
 
-	// Bind address (for all types)
-	fields = append(fields, "")
-	bindLabel := "Bind Address (optional):"
-	if m.focused == pfBindAddressInput {
-		bindLabel = m.styles.FocusedLabel.Render(bindLabel)
-	} else {
-		bindLabel = m.styles.Label.Render(bindLabel)
+	visible := height - 4 // top bar, breadcrumb, status bar, margin
+	if visible < 1 {
+		visible = 1
 	}
-	fields = append(fields, bindLabel)
-	fields = append(fields, m.inputs[pfBindAddressInput].View())
+	start := 0
+	if focusEnd >= visible {
+		start = focusEnd - visible + 1
+	}
+	if start > focusStart {
+		start = focusStart
+	}
+	if start < 0 {
+		start = 0
+	}
+	end := start + visible
+	if end > len(lines) {
+		end = len(lines)
+	}
 
-	// Join form fields
-	formContent := lipgloss.JoinVertical(lipgloss.Left, fields...)
-	sections = append(sections, formContent)
+	footerLeft := strings.Join([]string{
+		keyHint(m.styles, "TAB/↑↓", "next field"),
+		keyHint(m.styles, "←/→", "type"),
+		keyHint(m.styles, "ENTER", "connect"),
+		keyHint(m.styles, "ESC", "cancel"),
+	}, "  ")
+	footerRight := m.styles.StatusCount.Render(m.forwardType.String())
+	footer := renderStatusBar(m.styles, width, footerLeft, footerRight)
 
-	// Help text
-	helpText := " Tab/↓: next field • Shift+Tab/↑: previous field • Enter: connect • Esc: cancel"
-	sections = append(sections, m.styles.HelpText.Render(helpText))
-
-	// Join all sections
-	content := lipgloss.JoinVertical(lipgloss.Left, sections...)
-
-	// Center the form
-	return lipgloss.Place(
-		m.width,
-		m.height,
-		lipgloss.Center,
-		lipgloss.Center,
-		m.styles.FormContainer.Render(content),
-	)
+	parts := []string{top, crumb}
+	parts = append(parts, lines[start:end]...)
+	content := lipgloss.JoinVertical(lipgloss.Left, parts...)
+	content = pinFooter(content, footer, height)
+	return m.styles.App.Width(width).Height(height).Render(content)
 }
 
 func (m *portForwardModel) submitForm() tea.Cmd {

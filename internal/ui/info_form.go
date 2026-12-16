@@ -16,6 +16,7 @@ type infoFormModel struct {
 	height     int
 	configFile string
 	hostName   string
+	offset     int
 }
 
 // Messages for communication with parent model
@@ -71,6 +72,19 @@ func (m *infoFormModel) Update(msg tea.Msg) (*infoFormModel, tea.Cmd) {
 		case "e", "enter":
 			// Switch to edit mode
 			return m, func() tea.Msg { return infoFormEditMsg{hostName: m.hostName} }
+
+		case "up", "k":
+			if m.offset > 0 {
+				m.offset--
+			}
+		case "down", "j":
+			m.offset++
+		case "pgup":
+			m.offset = max(m.offset-5, 0)
+		case "pgdown":
+			m.offset += 5
+		case "home", "g":
+			m.offset = 0
 		}
 	}
 
@@ -78,14 +92,33 @@ func (m *infoFormModel) Update(msg tea.Msg) (*infoFormModel, tea.Cmd) {
 }
 
 func (m *infoFormModel) View() string {
-	var b strings.Builder
+	width := m.width
+	height := m.height
+	if width <= 0 {
+		width = 80
+	}
+	if height <= 0 {
+		height = 24
+	}
 
-	// Title
-	title := fmt.Sprintf("SSH Host Information: %s", m.host.Name)
-	b.WriteString(m.styles.FormTitle.Render(title))
-	b.WriteString("\n\n")
+	configLabel := m.configFile
+	if configLabel == "" {
+		configLabel = m.host.SourceFile
+	}
+	if configLabel == "" {
+		configLabel = "~/.ssh/config"
+	} else {
+		configLabel = formatConfigFile(configLabel)
+	}
 
-	// Create info sections with consistent formatting
+	top := renderTopBar(m.styles, width, "host", configLabel)
+	crumb := renderBreadcrumb(m.styles, width, m.host.Name, "host details")
+
+	labelWidth := min(16, max(14, width/4))
+	labelStyle := lipgloss.NewStyle().Foreground(lipgloss.Color(K9sBlue)).Bold(true)
+	valueStyle := lipgloss.NewStyle().Foreground(lipgloss.Color(K9sText))
+	mutedStyle := lipgloss.NewStyle().Foreground(lipgloss.Color(K9sMuted))
+
 	sections := []struct {
 		label string
 		value string
@@ -102,74 +135,70 @@ func (m *infoFormModel) View() string {
 		{"Tags", formatTags(m.host.Tags)},
 	}
 
-	// Render each section
+	var lines []string
 	for _, section := range sections {
-		// Label style
-		labelStyle := lipgloss.NewStyle().
-			Bold(true).
-			Foreground(lipgloss.Color("39")). // Bright blue
-			Width(15).
-			AlignHorizontal(lipgloss.Right)
-
-		// Value style
-		valueStyle := lipgloss.NewStyle().
-			Foreground(lipgloss.Color("255")) // White
-
-		// If value is empty or default, use a muted style
-		if section.value == "Not set" || section.value == "22" && section.label == "Port" {
-			valueStyle = valueStyle.Foreground(lipgloss.Color("243")) // Gray
+		valueWidth := max(width-labelWidth-4, 8)
+		parts := wrapText(section.value, valueWidth)
+		for i, part := range parts {
+			label := ""
+			if i == 0 {
+				label = labelStyle.Render(padRightText(section.label+":", labelWidth))
+			} else {
+				label = strings.Repeat(" ", labelWidth)
+			}
+			style := valueStyle
+			if part == "Not set" {
+				style = mutedStyle
+			}
+			lines = append(lines, " "+label+" "+style.Render(part))
 		}
-
-		line := lipgloss.JoinHorizontal(
-			lipgloss.Top,
-			labelStyle.Render(section.label+":"),
-			" ",
-			valueStyle.Render(section.value),
-		)
-		b.WriteString(line)
-		b.WriteString("\n")
 	}
 
-	b.WriteString("\n")
+	visible := height - 4 // top bar, breadcrumb, status bar, margin
+	if visible < 1 {
+		visible = 1
+	}
+	maxOffset := max(len(lines)-visible, 0)
+	if m.offset > maxOffset {
+		m.offset = maxOffset
+	}
+	if m.offset < 0 {
+		m.offset = 0
+	}
+	end := m.offset + visible
+	if end > len(lines) {
+		end = len(lines)
+	}
 
-	// Action instructions
-	helpStyle := lipgloss.NewStyle().
-		Foreground(lipgloss.Color("243")).
-		Italic(true)
+	footerLeft := strings.Join([]string{
+		keyHint(m.styles, "e/ENTER", "edit"),
+		keyHint(m.styles, "ESC", "back"),
+	}, "  ")
+	if maxOffset > 0 {
+		footerLeft = strings.Join([]string{
+			keyHint(m.styles, "↑/↓", "scroll"),
+			keyHint(m.styles, "e", "edit"),
+			keyHint(m.styles, "ESC", "back"),
+		}, "  ")
+	}
+	footerRight := m.styles.StatusCount.Render(fmt.Sprintf("%d/%d", m.offset+1, len(lines)))
+	footer := renderStatusBar(m.styles, width, footerLeft, footerRight)
 
-	b.WriteString(helpStyle.Render("Actions:"))
-	b.WriteString("\n")
+	content := lipgloss.JoinVertical(lipgloss.Left, append([]string{top, crumb}, lines[m.offset:end]...)...)
+	content = pinFooter(content, footer, height)
+	return m.styles.App.Width(width).Height(height).Render(content)
+}
 
-	actionStyle := lipgloss.NewStyle().
-		Foreground(lipgloss.Color("120")). // Green
-		Bold(true)
-
-	b.WriteString("  ")
-	b.WriteString(actionStyle.Render("e/Enter"))
-	b.WriteString(helpStyle.Render(" - Switch to edit mode"))
-	b.WriteString("\n")
-
-	b.WriteString("  ")
-	b.WriteString(actionStyle.Render("q/Esc"))
-	b.WriteString(helpStyle.Render(" - Return to host list"))
-
-	// Wrap in a border for better visual separation
-	content := b.String()
-
-	borderStyle := lipgloss.NewStyle().
-		Border(lipgloss.RoundedBorder()).
-		BorderForeground(lipgloss.Color("39")).
-		Padding(1).
-		Margin(1)
-
-	// Center the info window
-	return lipgloss.Place(
-		m.width,
-		m.height,
-		lipgloss.Center,
-		lipgloss.Center,
-		borderStyle.Render(content),
-	)
+// padRightText pads plain text with spaces to width cells.
+func padRightText(text string, width int) string {
+	if width <= 0 {
+		return ""
+	}
+	text = truncateText(text, width)
+	if pad := width - lipgloss.Width(text); pad > 0 {
+		text += strings.Repeat(" ", pad)
+	}
+	return text
 }
 
 // Helper functions for formatting values

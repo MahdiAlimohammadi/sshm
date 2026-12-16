@@ -7,7 +7,9 @@ import (
 
 	"github.com/Gu1llaum-3/sshm/internal/config"
 	"github.com/Gu1llaum-3/sshm/internal/connectivity"
+	"github.com/Gu1llaum-3/sshm/internal/groups"
 	"github.com/Gu1llaum-3/sshm/internal/history"
+	"github.com/Gu1llaum-3/sshm/internal/tmux"
 
 	"github.com/charmbracelet/bubbles/table"
 	"github.com/charmbracelet/bubbles/textinput"
@@ -44,6 +46,20 @@ func NewModel(hosts []config.SSHHost, configFile string, searchMode bool, curren
 		historyManager = nil
 	}
 
+	// Initialize the recent tmux sessions store
+	recentStore, err := tmux.NewRecentStore(appConfig.RecentTmuxSessionLimit())
+	if err != nil {
+		fmt.Printf("Warning: Could not load recent tmux sessions: %v\n", err)
+		recentStore = nil
+	}
+
+	// Initialize the named host groups store
+	groupStore, err := groups.NewStore()
+	if err != nil {
+		fmt.Printf("Warning: Could not load host groups: %v\n", err)
+		groupStore = nil
+	}
+
 	// Create initial styles (will be updated on first WindowSizeMsg)
 	styles := NewStyles(80) // Default width
 
@@ -57,6 +73,8 @@ func NewModel(hosts []config.SSHHost, configFile string, searchMode bool, curren
 		pingManager:    pingManager,
 		sortMode:       SortByName,
 		configFile:     configFile,
+		recentStore:    recentStore,
+		groupStore:     groupStore,
 		currentVersion: currentVersion,
 		appConfig:      appConfig,
 		styles:         styles,
@@ -74,31 +92,33 @@ func NewModel(hosts []config.SSHHost, configFile string, searchMode bool, curren
 	// Sort hosts according to the default sort mode
 	sortedHosts := m.sortHosts(visibleHosts)
 
-	// Create the search input
+	// Create the search input. The filter bar draws its own prompt.
 	ti := textinput.New()
-	ti.Placeholder = "Search hosts or tags..."
-	ti.CharLimit = 50
-	ti.Width = 25
+	ti.Prompt = ""
+	ti.Placeholder = "filter hosts (regex ok)"
+	ti.CharLimit = 80
+	ti.Width = 80
 	if searchMode {
 		ti.Focus()
 	}
 
 	// Use dynamic column width calculation (will fallback to static if width not available)
-	nameWidth, hostnameWidth, tagsWidth, lastLoginWidth := m.calculateDynamicColumnWidths(sortedHosts)
+	markerWidth, nameWidth, hostnameWidth, tagsWidth, lastLoginWidth := m.calculateDynamicColumnWidths(sortedHosts)
 
 	// Create table columns
 	columns := []table.Column{
-		{Title: "Name", Width: nameWidth},
-		{Title: "Hostname", Width: hostnameWidth},
+		{Title: "", Width: markerWidth},
+		{Title: "NAME", Width: nameWidth},
+		{Title: "HOSTNAME", Width: hostnameWidth},
 		// {Title: "User", Width: 12},                  // Commented to save space
 		// {Title: "Port", Width: 6},                   // Commented to save space
-		{Title: "Tags", Width: tagsWidth},
-		{Title: "Last Login", Width: lastLoginWidth},
+		{Title: "TAGS", Width: tagsWidth},
+		{Title: "LAST LOGIN", Width: lastLoginWidth},
 	}
 
 	// Convert hosts to table rows
 	var rows []table.Row
-	for _, host := range sortedHosts {
+	for i, host := range sortedHosts {
 		// Get ping status indicator
 		statusIndicator := m.getPingStatusIndicator(host.Name)
 
@@ -122,6 +142,7 @@ func NewModel(hosts []config.SSHHost, configFile string, searchMode bool, curren
 		}
 
 		rows = append(rows, table.Row{
+			rowMarker(false, i == 0),
 			statusIndicator + " " + host.Name,
 			host.Hostname,
 			// host.User,        // Commented to save space

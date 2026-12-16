@@ -1,18 +1,84 @@
 package ui
 
 import (
+	"fmt"
+	"strings"
+
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 )
 
 type helpModel struct {
 	styles Styles
 	width  int
 	height int
+	offset int
 }
 
 // helpCloseMsg is sent when the help window is closed
 type helpCloseMsg struct{}
+
+type helpEntry struct {
+	key  string
+	desc string
+}
+
+type helpSection struct {
+	title   string
+	entries []helpEntry
+}
+
+var helpSections = []helpSection{
+	{
+		title: "NAVIGATION & CONNECTION",
+		entries: []helpEntry{
+			{"1/2/3", "switch between hosts, groups and recent"},
+			{"←/→", "cycle through the three views"},
+			{"Enter", "connect to the selected host"},
+			{"↑/↓", "move selection (Ctrl+P/N in search)"},
+			{"i", "show host information"},
+			{"/", "filter the current list (regex, space-separated)"},
+			{"Tab", "switch between filter and table"},
+			{"Space", "mark host for a tmux session"},
+			{"t", "open marked hosts in tmux"},
+			{"Ctrl+T", "open the tmux picker from search too"},
+			{"R", "reopen a recent tmux session"},
+			{"g", "open saved host groups"},
+			{"G", "create a group from marked hosts"},
+			{"Ctrl+A", "mark all listed hosts"},
+			{"Ctrl+X", "clear all marks"},
+		},
+	},
+	{
+		title: "HOST MANAGEMENT",
+		entries: []helpEntry{
+			{"a", "add new host"},
+			{"e", "edit selected host"},
+			{"m", "move host to another config"},
+			{"d", "delete selected host"},
+		},
+	},
+	{
+		title: "ADVANCED",
+		entries: []helpEntry{
+			{"p", "ping all hosts"},
+			{"H", "toggle hidden hosts visibility"},
+			{"f", "set up port forwarding"},
+			{"s", "cycle sort modes"},
+			{"n", "sort by name"},
+			{"r", "sort by recent connection"},
+		},
+	},
+	{
+		title: "SYSTEM",
+		entries: []helpEntry{
+			{"h/?", "show this help"},
+			{"q", "quit application"},
+			{"Esc", "clear search / go back"},
+		},
+	},
+}
 
 // NewHelpForm creates a new help form model
 func NewHelpForm(styles Styles, width, height int) *helpModel {
@@ -27,114 +93,164 @@ func (m *helpModel) Init() tea.Cmd {
 	return nil
 }
 
+func (m *helpModel) pageSize() int {
+	height := m.height
+	if height <= 0 {
+		height = 24
+	}
+	page := height - 3
+	if page < 1 {
+		page = 1
+	}
+	return page
+}
+
 func (m *helpModel) Update(msg tea.Msg) (*helpModel, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.KeyMsg:
 		switch msg.String() {
 		case "esc", "q", "h", "enter", "ctrl+c":
 			return m, func() tea.Msg { return helpCloseMsg{} }
+		case "up", "k", "ctrl+p":
+			if m.offset > 0 {
+				m.offset--
+			}
+		case "down", "j", "ctrl+n":
+			m.offset++
+		case "pgup", "b":
+			m.offset -= m.pageSize()
+			if m.offset < 0 {
+				m.offset = 0
+			}
+		case "pgdown", "f", " ":
+			m.offset += m.pageSize()
+		case "home", "g":
+			m.offset = 0
+		case "end", "G":
+			m.offset = 1 << 20
 		}
 	}
 	return m, nil
 }
 
+// padRight pads an ANSI string to exactly width cells, truncating if needed.
+func padRight(text string, width int) string {
+	if width <= 0 {
+		return ""
+	}
+	text = ansi.Truncate(text, width, "…")
+	return lipgloss.NewStyle().Width(width).Render(text)
+}
+
+func (m *helpModel) sectionColumn(sections []helpSection) []string {
+	var lines []string
+	for i, section := range sections {
+		if i > 0 {
+			lines = append(lines, "")
+		}
+		lines = append(lines, m.styles.FocusedLabel.Render(section.title))
+		for _, entry := range section.entries {
+			key := m.styles.StatusKey.Render(fmt.Sprintf("%-6s", entry.key))
+			lines = append(lines, key+" "+m.styles.HelpText.Render(entry.desc))
+		}
+	}
+	return lines
+}
+
+// helpRows renders the help text into aligned rows for the current width.
+func (m *helpModel) helpRows(width int) []string {
+	var columns [][]helpSection
+	switch {
+	case width >= 110:
+		columns = [][]helpSection{
+			{helpSections[0]},
+			{helpSections[1], helpSections[2]},
+			{helpSections[3]},
+		}
+	case width >= 68:
+		columns = [][]helpSection{
+			{helpSections[0]},
+			{helpSections[1], helpSections[2], helpSections[3]},
+		}
+	default:
+		columns = [][]helpSection{{helpSections[0], helpSections[1], helpSections[2], helpSections[3]}}
+	}
+
+	const gap = 2
+	colWidth := (width - gap*(len(columns)-1)) / len(columns)
+	if colWidth < 10 {
+		colWidth = 10
+	}
+
+	rendered := make([][]string, len(columns))
+	maxLines := 0
+	for i, sections := range columns {
+		rendered[i] = m.sectionColumn(sections)
+		if len(rendered[i]) > maxLines {
+			maxLines = len(rendered[i])
+		}
+	}
+
+	rows := make([]string, maxLines)
+	for i := 0; i < maxLines; i++ {
+		parts := make([]string, len(columns))
+		for j := range columns {
+			line := ""
+			if i < len(rendered[j]) {
+				line = rendered[j][i]
+			}
+			parts[j] = padRight(line, colWidth)
+		}
+		rows[i] = strings.TrimRight(strings.Join(parts, strings.Repeat(" ", gap)), " ")
+	}
+	return rows
+}
+
 func (m *helpModel) View() string {
-	// Title
-	title := m.styles.Header.Render("📖 SSHM - Commands")
+	width := m.width
+	height := m.height
+	if width <= 0 {
+		width = 80
+	}
+	if height <= 0 {
+		height = 24
+	}
 
-	// Create two columns of commands for better visual organization
-	leftColumn := lipgloss.JoinVertical(lipgloss.Left,
-		m.styles.FocusedLabel.Render("Navigation & Connection"),
-		"",
-		lipgloss.JoinHorizontal(lipgloss.Left,
-			m.styles.FocusedLabel.Render("⏎  "),
-			m.styles.HelpText.Render("connect (also from search)")),
-		lipgloss.JoinHorizontal(lipgloss.Left,
-			m.styles.FocusedLabel.Render("↑↓ "),
-			m.styles.HelpText.Render("select (Ctrl+P/N in search)")),
-		lipgloss.JoinHorizontal(lipgloss.Left,
-			m.styles.FocusedLabel.Render("i  "),
-			m.styles.HelpText.Render("show host information")),
-		lipgloss.JoinHorizontal(lipgloss.Left,
-			m.styles.FocusedLabel.Render("/  "),
-			m.styles.HelpText.Render("search hosts")),
-		lipgloss.JoinHorizontal(lipgloss.Left,
-			m.styles.FocusedLabel.Render("Tab "),
-			m.styles.HelpText.Render("switch search / table")),
-		"",
-		m.styles.FocusedLabel.Render("Host Management"),
-		"",
-		lipgloss.JoinHorizontal(lipgloss.Left,
-			m.styles.FocusedLabel.Render("a  "),
-			m.styles.HelpText.Render("add new host")),
-		lipgloss.JoinHorizontal(lipgloss.Left,
-			m.styles.FocusedLabel.Render("e  "),
-			m.styles.HelpText.Render("edit selected host")),
-		lipgloss.JoinHorizontal(lipgloss.Left,
-			m.styles.FocusedLabel.Render("m  "),
-			m.styles.HelpText.Render("move host to another config")),
-		lipgloss.JoinHorizontal(lipgloss.Left,
-			m.styles.FocusedLabel.Render("d  "),
-			m.styles.HelpText.Render("delete selected host")),
-	)
+	top := renderTopBar(m.styles, width, "help", "")
+	crumb := renderBreadcrumb(m.styles, width, "Help", "keyboard shortcuts")
 
-	rightColumn := lipgloss.JoinVertical(lipgloss.Left,
-		m.styles.FocusedLabel.Render("Advanced Features"),
-		"",
-		lipgloss.JoinHorizontal(lipgloss.Left,
-			m.styles.FocusedLabel.Render("p  "),
-			m.styles.HelpText.Render("ping all hosts")),
-		lipgloss.JoinHorizontal(lipgloss.Left,
-			m.styles.FocusedLabel.Render("H  "),
-			m.styles.HelpText.Render("toggle hidden hosts visibility")),
-		lipgloss.JoinHorizontal(lipgloss.Left,
-			m.styles.FocusedLabel.Render("f  "),
-			m.styles.HelpText.Render("setup port forwarding")),
-		lipgloss.JoinHorizontal(lipgloss.Left,
-			m.styles.FocusedLabel.Render("s  "),
-			m.styles.HelpText.Render("cycle sort modes")),
-		lipgloss.JoinHorizontal(lipgloss.Left,
-			m.styles.FocusedLabel.Render("n  "),
-			m.styles.HelpText.Render("sort by name")),
-		lipgloss.JoinHorizontal(lipgloss.Left,
-			m.styles.FocusedLabel.Render("r  "),
-			m.styles.HelpText.Render("sort by recent connection")),
-		"",
-		m.styles.FocusedLabel.Render("System"),
-		"",
-		lipgloss.JoinHorizontal(lipgloss.Left,
-			m.styles.FocusedLabel.Render("h  "),
-			m.styles.HelpText.Render("show this help")),
-		lipgloss.JoinHorizontal(lipgloss.Left,
-			m.styles.FocusedLabel.Render("q  "),
-			m.styles.HelpText.Render("quit application")),
-		lipgloss.JoinHorizontal(lipgloss.Left,
-			m.styles.FocusedLabel.Render("ESC "),
-			m.styles.HelpText.Render("clear search / exit view")),
-	)
+	rows := m.helpRows(width)
+	page := m.pageSize()
+	maxOffset := max(len(rows)-page, 0)
+	if m.offset > maxOffset {
+		m.offset = maxOffset
+	}
+	if m.offset < 0 {
+		m.offset = 0
+	}
+	end := m.offset + page
+	if end > len(rows) {
+		end = len(rows)
+	}
 
-	// Join the two columns side by side
-	columns := lipgloss.JoinHorizontal(lipgloss.Top,
-		leftColumn,
-		"    ", // spacing between columns
-		rightColumn,
-	)
+	body := strings.Join(rows[m.offset:end], "\n")
 
-	// Create the main content
-	content := lipgloss.JoinVertical(lipgloss.Center,
-		title,
-		"",
-		columns,
-		"",
-		m.styles.HelpText.Render("Press ESC, h, q or Enter to close"),
-	)
+	footerLeft := strings.Join([]string{
+		keyHint(m.styles, "↑/↓", "scroll"),
+		keyHint(m.styles, "ESC", "close"),
+	}, "  ")
+	footerRight := m.styles.StatusCount.Render(fmt.Sprintf("%d lines", len(rows)))
+	if maxOffset > 0 {
+		footerLeft = strings.Join([]string{
+			keyHint(m.styles, "↑/↓", "scroll"),
+			keyHint(m.styles, "PGUP/PGDN", "page"),
+			keyHint(m.styles, "ESC", "close"),
+		}, "  ")
+		footerRight = m.styles.StatusCount.Render(fmt.Sprintf("%d-%d of %d", m.offset+1, end, len(rows)))
+	}
+	footer := renderStatusBar(m.styles, width, footerLeft, footerRight)
 
-	// Center the help window
-	return lipgloss.Place(
-		m.width,
-		m.height,
-		lipgloss.Center,
-		lipgloss.Center,
-		m.styles.FormContainer.Render(content),
-	)
+	content := lipgloss.JoinVertical(lipgloss.Left, top, crumb, body)
+	content = pinFooter(content, footer, height)
+	return m.styles.App.Width(width).Height(height).Render(content)
 }

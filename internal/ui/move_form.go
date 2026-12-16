@@ -6,6 +6,7 @@ import (
 	"github.com/Gu1llaum-3/sshm/internal/config"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 )
 
 type moveFormModel struct {
@@ -127,8 +128,23 @@ func (m *moveFormModel) View() string {
 		return "Loading..."
 
 	case moveFormProcessing:
-		return m.styles.FormTitle.Render("Moving host...") + "\n\n" +
-			m.styles.HelpText.Render(fmt.Sprintf("Moving host '%s' to selected config file...", m.hostName))
+		width := m.width
+		height := m.height
+		if width <= 0 {
+			width = 80
+		}
+		if height <= 0 {
+			height = 24
+		}
+		top := renderTopBar(m.styles, width, "move", "")
+		crumb := renderBreadcrumb(m.styles, width, "Move host", m.hostName)
+		body := []string{m.styles.FocusedLabel.Render(" Moving host...")}
+		body = append(body, wrapStyled(m.styles.HelpText, width, " ",
+			fmt.Sprintf("Moving host '%s' to the selected config file...", m.hostName))...)
+		footer := renderStatusBar(m.styles, width, keyHint(m.styles, "ESC", "cancel"), "")
+		parts := append([]string{top, crumb}, body...)
+		content := pinFooter(lipgloss.JoinVertical(lipgloss.Left, parts...), footer, height)
+		return m.styles.App.Width(width).Height(height).Render(content)
 
 	default:
 		return "Unknown state"

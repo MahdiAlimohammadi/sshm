@@ -22,9 +22,15 @@ type AppConfig struct {
 	// FocusSearchOnStart - if false, the host table has the focus at startup instead of the search
 	FocusSearchOnStart *bool `json:"focus_search_on_start,omitempty"`
 	// PingOnStart - if false, hosts are not pinged when the TUI starts (p still pings them)
-	PingOnStart *bool       `json:"ping_on_start,omitempty"`
-	KeyBindings KeyBindings `json:"key_bindings"`
+	PingOnStart *bool `json:"ping_on_start,omitempty"`
+	// RecentTmuxSessions - how many multi-host tmux sessions to remember (default 10, 0 disables)
+	RecentTmuxSessions *int        `json:"recent_tmux_sessions,omitempty"`
+	KeyBindings        KeyBindings `json:"key_bindings"`
 }
+
+// DefaultRecentTmuxSessions is the number of multi-host tmux sessions remembered
+// when recent_tmux_sessions is not set in the configuration.
+const DefaultRecentTmuxSessions = 10
 
 // IsFocusSearchOnStart returns true if the search input has the focus at startup
 func (c *AppConfig) IsFocusSearchOnStart() bool {
@@ -40,6 +46,18 @@ func (c *AppConfig) IsPingOnStart() bool {
 		return true
 	}
 	return *c.PingOnStart
+}
+
+// RecentTmuxSessionLimit returns how many multi-host tmux sessions to remember.
+// It defaults to 10; 0 disables remembering sessions.
+func (c *AppConfig) RecentTmuxSessionLimit() int {
+	if c == nil || c.RecentTmuxSessions == nil {
+		return DefaultRecentTmuxSessions
+	}
+	if *c.RecentTmuxSessions < 0 {
+		return 0
+	}
+	return *c.RecentTmuxSessions
 }
 
 // IsUpdateCheckEnabled returns true if the update check is enabled (default: true)

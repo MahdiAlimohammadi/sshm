@@ -12,6 +12,28 @@ curl -sSL https://raw.githubusercontent.com/Gu1llaum-3/sshm/main/install/unix.sh
 
 **Note:** When using the pipe method, the installer will automatically proceed with installation if SSHM is already installed.
 
+### Install From a Local Checkout (Branch / Development Builds)
+
+The one-line installer always downloads the latest stable release. To install
+the code from a cloned repository, including an unpublished branch or commit:
+
+```bash
+cd sshm
+bash install/unix.sh --from-source
+```
+
+This builds the checkout that contains `install/unix.sh` and installs that
+binary. It requires Go 1.27+ and can be combined with the usual variables:
+
+```bash
+INSTALL_DIR="$HOME/.local/bin" bash install/unix.sh --from-source
+SSHM_FROM_SOURCE=true bash install/unix.sh
+SSHM_VERSION=my-branch bash install/unix.sh --from-source
+```
+
+The version reported by the built binary defaults to
+`git describe --tags --always`, so a branch install is easy to recognise.
+
 ## Windows Installation
 
 ### Quick Install (Recommended)
@@ -64,10 +86,11 @@ chmod +x unix.sh
 ## What the installer does
 
 1. **Detects your system** - Automatically detects your OS (Linux/macOS) and architecture (AMD64/ARM64)
-2. **Fetches latest version** - Gets the latest release from GitHub
-3. **Downloads binary** - Downloads the appropriate binary for your system
+2. **Fetches latest version** - Gets the latest release from GitHub (or builds the local checkout with `--from-source`)
+3. **Downloads binary** - Downloads the appropriate binary for your system, or compiles it from source
 4. **Installs to /usr/local/bin** - Installs the binary with proper permissions
 5. **Verifies installation** - Checks that the installation was successful
+6. **Checks for tmux** - tmux is optional; the installer prints the right install command for your package manager if it is missing (tmux is only needed for multi-host sessions)
 
 ## Supported Platforms
 
@@ -78,6 +101,7 @@ chmod +x unix.sh
 
 - `curl` - for downloading
 - `tar` - for extracting archives
+- `tmux` (optional) - required only for opening several hosts in one tmux window with `t` in the TUI
 - `sudo` access - for installing to `/usr/local/bin`
 
 ## Uninstall
