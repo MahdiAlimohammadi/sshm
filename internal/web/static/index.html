@@ -1,0 +1,233 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>sshm config</title>
+  <link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">›</span>
+      <span class="brand-name">sshm</span>
+      <span class="brand-tag">config</span>
+    </div>
+    <div class="paths">
+      <div class="path-line"><span class="path-label">SSH config</span><code id="baseConfig">…</code></div>
+      <div class="path-line"><span class="path-label">App config</span><code id="appConfigPath">…</code></div>
+    </div>
+    <button type="button" id="refreshBtn" class="btn ghost">Refresh</button>
+  </header>
+
+  <nav class="tabs" aria-label="Configuration sections">
+    <button type="button" class="tab is-active" data-tab="hosts" id="tab-hosts" role="tab" aria-selected="true">
+      Hosts <span class="badge" id="hostCount">0</span>
+    </button>
+    <button type="button" class="tab" data-tab="groups" id="tab-groups" role="tab" aria-selected="false">
+      Groups <span class="badge" id="groupCount">0</span>
+    </button>
+    <button type="button" class="tab" data-tab="settings" id="tab-settings" role="tab" aria-selected="false">
+      Settings
+    </button>
+  </nav>
+
+  <main class="workspace">
+    <section class="panel is-active" id="panel-hosts" data-panel="hosts" role="tabpanel">
+      <div class="split">
+        <aside class="pane list-pane">
+          <div class="pane-toolbar">
+            <input id="hostFilter" class="input" type="search" placeholder="Filter hosts" autocomplete="off" aria-label="Filter hosts">
+            <button type="button" id="newHostBtn" class="btn primary">+ New</button>
+          </div>
+          <div id="hostList" class="item-list" role="listbox" aria-label="SSH hosts"></div>
+        </aside>
+
+        <section class="pane editor-pane">
+          <div class="pane-header">
+            <div>
+              <h2 id="hostFormTitle">New host</h2>
+              <p id="hostFormMeta" class="muted">Add a host to your SSH config.</p>
+            </div>
+            <span id="hostEditingBadge" class="pill hidden">editing</span>
+          </div>
+
+          <form id="hostForm" novalidate>
+            <div id="hostError" class="form-error hidden" role="alert"></div>
+
+            <fieldset class="form-grid">
+              <legend class="section-legend">Connection</legend>
+              <label class="field">
+                <span>Host alias <em>*</em></span>
+                <input class="input" id="hostName" name="name" required placeholder="prod-web-1" autocomplete="off">
+              </label>
+              <label class="field">
+                <span>Hostname or IP <em>*</em></span>
+                <input class="input" id="hostHostname" name="hostname" required placeholder="10.0.0.12" autocomplete="off">
+              </label>
+              <label class="field">
+                <span>User</span>
+                <input class="input" id="hostUser" name="user" placeholder="default OS user" autocomplete="off">
+              </label>
+              <label class="field">
+                <span>Port</span>
+                <input class="input" id="hostPort" name="port" inputmode="numeric" placeholder="22" autocomplete="off">
+              </label>
+              <label class="field span-2">
+                <span>Identity file</span>
+                <input class="input" id="hostIdentity" name="identity" placeholder="~/.ssh/id_ed25519" autocomplete="off">
+              </label>
+              <label class="field span-2">
+                <span>Tags</span>
+                <input class="input" id="hostTags" name="tags" placeholder="prod, web, eu-west" autocomplete="off">
+                <small>Comma separated. Use <code>hidden</code> to keep a host out of the TUI list.</small>
+              </label>
+            </fieldset>
+
+            <fieldset class="form-grid">
+              <legend class="section-legend">Advanced</legend>
+              <label class="field">
+                <span>ProxyJump</span>
+                <input class="input" id="hostProxyJump" name="proxy_jump" placeholder="bastion" autocomplete="off">
+              </label>
+              <label class="field">
+                <span>RequestTTY</span>
+                <select class="input" id="hostRequestTTY" name="request_tty">
+                  <option value="">Default</option>
+                  <option value="auto">auto</option>
+                  <option value="yes">yes</option>
+                  <option value="no">no</option>
+                  <option value="force">force</option>
+                </select>
+              </label>
+              <label class="field span-2">
+                <span>Extra identity files</span>
+                <textarea class="input" id="hostExtraIdentities" name="extra_identities" rows="2" placeholder="One path per line"></textarea>
+              </label>
+              <label class="field span-2">
+                <span>ProxyCommand</span>
+                <input class="input" id="hostProxyCommand" name="proxy_command" placeholder="ssh -W %h:%p bastion" autocomplete="off">
+              </label>
+              <label class="field span-2">
+                <span>SSH options</span>
+                <textarea class="input" id="hostOptions" name="options" rows="3" placeholder="Compression yes&#10;ServerAliveInterval 60"></textarea>
+                <small>One <code>Option value</code> per line, or <code>-o Key=Value</code> flags.</small>
+              </label>
+              <label class="field span-2">
+                <span>Remote command</span>
+                <input class="input" id="hostRemoteCommand" name="remote_command" placeholder="tmux attach || tmux" autocomplete="off">
+              </label>
+              <label class="field span-2" id="hostFileField">
+                <span>Write new host to</span>
+                <select class="input" id="hostFile" name="file"></select>
+              </label>
+            </fieldset>
+
+            <div class="form-actions">
+              <button type="submit" class="btn primary" id="hostSaveBtn">Save host</button>
+              <button type="button" class="btn ghost" id="hostResetBtn">Reset</button>
+              <button type="button" class="btn danger hidden" id="hostDeleteBtn">Delete host</button>
+            </div>
+          </form>
+        </section>
+      </div>
+    </section>
+
+    <section class="panel" id="panel-groups" data-panel="groups" role="tabpanel">
+      <div class="split">
+        <aside class="pane list-pane">
+          <div class="pane-toolbar">
+            <input id="groupFilter" class="input" type="search" placeholder="Filter groups" autocomplete="off" aria-label="Filter groups">
+            <button type="button" id="newGroupBtn" class="btn primary">+ New</button>
+          </div>
+          <div id="groupList" class="item-list" role="listbox" aria-label="Host groups"></div>
+        </aside>
+
+        <section class="pane editor-pane">
+          <div class="pane-header">
+            <div>
+              <h2 id="groupFormTitle">New group</h2>
+              <p class="muted">A group opens all of its hosts together in one tmux session.</p>
+            </div>
+            <span id="groupEditingBadge" class="pill hidden">editing</span>
+          </div>
+
+          <form id="groupForm" novalidate>
+            <div id="groupError" class="form-error hidden" role="alert"></div>
+            <label class="field">
+              <span>Group name <em>*</em></span>
+              <input class="input" id="groupName" name="name" required placeholder="prod" autocomplete="off">
+            </label>
+            <div class="field-group">
+              <div class="field-head">
+                <span>Hosts</span>
+                <small id="groupSelectedCount">0 selected</small>
+              </div>
+              <input class="input" id="groupHostFilter" type="search" placeholder="Filter available hosts" autocomplete="off" aria-label="Filter available hosts">
+              <div id="groupHosts" class="check-list"></div>
+            </div>
+            <div class="form-actions">
+              <button type="submit" class="btn primary" id="groupSaveBtn">Save group</button>
+              <button type="button" class="btn ghost" id="groupResetBtn">Reset</button>
+              <button type="button" class="btn danger hidden" id="groupDeleteBtn">Delete group</button>
+            </div>
+          </form>
+        </section>
+      </div>
+    </section>
+
+    <section class="panel" id="panel-settings" data-panel="settings" role="tabpanel">
+      <form id="settingsForm" class="settings-grid" novalidate>
+        <div id="settingsError" class="form-error hidden" role="alert"></div>
+
+        <section class="card">
+          <h2>Startup &amp; updates</h2>
+          <label class="toggle">
+            <input type="checkbox" id="settingUpdates">
+            <span><strong>Check for updates</strong><small>Look for new sshm releases when the TUI starts.</small></span>
+          </label>
+          <label class="toggle">
+            <input type="checkbox" id="settingFocusSearch">
+            <span><strong>Focus search on start</strong><small>Open the TUI with the cursor in the filter line.</small></span>
+          </label>
+          <label class="toggle">
+            <input type="checkbox" id="settingPing">
+            <span><strong>Ping hosts on start</strong><small>Check connectivity in the background when the TUI opens.</small></span>
+          </label>
+        </section>
+
+        <section class="card">
+          <h2>tmux session history</h2>
+          <label class="field">
+            <span>Recent tmux sessions to remember</span>
+            <input class="input" type="number" id="settingRecent" min="0" max="1000" step="1">
+            <small>Default is 10. Set to 0 to stop remembering multi-host sessions.</small>
+          </label>
+        </section>
+
+        <section class="card">
+          <h2>Key bindings</h2>
+          <label class="field">
+            <span>Quit keys</span>
+            <input class="input" id="settingQuitKeys" placeholder="q, ctrl+c" autocomplete="off">
+            <small>Comma separated key names, for example <code>q, ctrl+c</code>.</small>
+          </label>
+          <label class="toggle">
+            <input type="checkbox" id="settingDisableEsc">
+            <span><strong>Disable Esc quit</strong><small>Keep Esc from quitting the TUI, useful for vim users.</small></span>
+          </label>
+        </section>
+
+        <div class="form-actions settings-actions">
+          <button type="submit" class="btn primary" id="settingsSaveBtn">Save settings</button>
+          <button type="button" class="btn ghost" id="settingsResetBtn">Reset</button>
+        </div>
+      </form>
+    </section>
+  </main>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <script src="/static/app.js"></script>
+</body>
+</html>
