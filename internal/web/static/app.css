@@ -56,17 +56,20 @@ code {
 
 /* Top bar */
 
+.sticky-header {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  background: rgba(10, 19, 34, 0.94);
+  backdrop-filter: blur(10px);
+}
+
 .topbar {
   display: flex;
   align-items: center;
   gap: 20px;
   padding: 12px 22px;
   border-bottom: 1px solid var(--border);
-  background: rgba(10, 19, 34, 0.92);
-  backdrop-filter: blur(8px);
-  position: sticky;
-  top: 0;
-  z-index: 10;
 }
 
 .brand {
