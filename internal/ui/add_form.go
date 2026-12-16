@@ -12,6 +12,7 @@ import (
 
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 )
 
 type addFormModel struct {
@@ -316,85 +317,113 @@ func (m *addFormModel) View() string {
 		return ""
 	}
 
-	// Check if terminal height is sufficient
-	if !m.isHeightSufficient() {
-		return m.renderHeightWarning()
+	width := m.width
+	height := m.height
+	if width <= 0 {
+		width = 80
+	}
+	if height <= 0 {
+		height = 24
 	}
 
-	var b strings.Builder
-
-	b.WriteString(m.styles.FormTitle.Render("Add SSH Host Configuration"))
-	b.WriteString("\n\n")
-
-	// Render tabs
-	b.WriteString(m.renderTabs())
-	b.WriteString("\n\n")
-
-	// Render current tab content
-	switch m.currentTab {
-	case tabGeneral:
-		b.WriteString(m.renderGeneralTab())
-	case tabAdvanced:
-		b.WriteString(m.renderAdvancedTab())
+	labelWidth := min(18, max(14, width/3))
+	inputWidth := max(8, width-labelWidth-6)
+	for i := range m.inputs {
+		m.inputs[i].Width = inputWidth
 	}
 
-	if m.err != "" {
-		b.WriteString(m.styles.Error.Render("Error: " + m.err))
-		b.WriteString("\n\n")
-	}
-
-	// Help text
-	b.WriteString(m.styles.FormHelp.Render("Tab/Shift+Tab: navigate • Ctrl+J/K: switch tabs"))
-	b.WriteString("\n")
-	b.WriteString(m.styles.FormHelp.Render("Enter on last field: submit • Ctrl+S: save • Ctrl+C/Esc: cancel"))
-	b.WriteString("\n")
-	b.WriteString(m.styles.FormHelp.Render("* Required fields"))
-
-	return b.String()
-}
-
-// getMinimumHeight calculates the minimum height needed to display the form
-func (m *addFormModel) getMinimumHeight() int {
-	// Title: 1 line + 2 newlines = 3
-	titleLines := 3
-	// Tabs: 1 line + 2 newlines = 3
-	tabLines := 3
-	// Fields in current tab
-	var fieldsCount int
-	if m.currentTab == tabGeneral {
-		fieldsCount = 7 // 7 fields in general tab
+	configLabel := m.configFile
+	if configLabel == "" {
+		configLabel = "~/.ssh/config"
 	} else {
-		fieldsCount = 3 // 3 fields in advanced tab
+		configLabel = formatConfigFile(configLabel)
 	}
-	// Each field: label (1) + input (1) + spacing (2) = 4 lines per field, but let's be more conservative
-	fieldsLines := fieldsCount * 3 // Reduced from 4 to 3
-	// Help text: 3 lines
-	helpLines := 3
-	// Error message space when needed: 2 lines
-	errorLines := 0 // Only count when there's actually an error
+	top := renderTopBar(m.styles, width, "add", configLabel)
+	crumbInfo := "new host"
 	if m.err != "" {
-		errorLines = 2
+		crumbInfo = "✖ " + m.err
+	}
+	crumb := renderBreadcrumb(m.styles, width, "Add host", crumbInfo)
+	tabs := " " + m.renderTabs()
+
+	// Build field rows first so we can scroll the focused field into view on
+	// short terminals.
+	fields := m.getInputsForCurrentTab()
+	labels := addFieldLabels()
+	var fieldLines []string
+	focusStart, focusEnd := 0, 0
+	focusPos := 1
+	for pos, idx := range fields {
+		focused := m.focused == idx
+		row := inlineFormRow(m.styles, width, labelWidth, labels[idx], focused, m.inputs[idx].View())
+		if focused {
+			focusPos = pos + 1
+			focusStart = len(fieldLines)
+		}
+		fieldLines = append(fieldLines, row)
+		if focused && idx == tagsInput {
+			fieldLines = append(fieldLines, m.styles.HelpText.Render(
+				"  "+truncateText(`tip: use "hidden" to hide this host from the list`, max(width-3, 8))))
+		}
+		if focused {
+			focusEnd = len(fieldLines) - 1
+		}
 	}
 
-	return titleLines + tabLines + fieldsLines + helpLines + errorLines + 1 // +1 minimal safety margin
+	visible := height - 4 // top bar, breadcrumb, tabs, status bar
+	if visible < 1 {
+		visible = 1
+	}
+	start := 0
+	if focusEnd >= visible {
+		start = focusEnd - visible + 1
+	}
+	if start > focusStart {
+		start = focusStart
+	}
+	if start < 0 {
+		start = 0
+	}
+	end := start + visible
+	if end > len(fieldLines) {
+		end = len(fieldLines)
+	}
+
+	tabName := "general"
+	if m.currentTab == tabAdvanced {
+		tabName = "advanced"
+	}
+	footerLeft := strings.Join([]string{
+		keyHint(m.styles, "TAB/↑↓", "navigate"),
+		keyHint(m.styles, "CTRL+J/K", "tabs"),
+		keyHint(m.styles, "CTRL+S", "save"),
+		keyHint(m.styles, "ESC", "cancel"),
+	}, "  ")
+	footerRight := m.styles.StatusCount.Render(fmt.Sprintf("%s %d/%d", tabName, focusPos, len(fields)))
+	footer := renderStatusBar(m.styles, width, footerLeft, footerRight)
+
+	logoParts := []string{top, crumb, tabs}
+	logoParts = append(logoParts, fieldLines[start:end]...)
+	content := lipgloss.JoinVertical(lipgloss.Left, logoParts...)
+	content = pinFooter(content, footer, height)
+	return m.styles.App.Width(width).Height(height).Render(content)
 }
 
-// isHeightSufficient checks if the current terminal height is sufficient
-func (m *addFormModel) isHeightSufficient() bool {
-	return m.height >= m.getMinimumHeight()
-}
-
-// renderHeightWarning renders a warning message when height is insufficient
-func (m *addFormModel) renderHeightWarning() string {
-	required := m.getMinimumHeight()
-	current := m.height
-
-	warning := m.styles.ErrorText.Render("⚠️  Terminal height is too small!")
-	details := m.styles.FormField.Render(fmt.Sprintf("Current: %d lines, Required: %d lines", current, required))
-	instruction := m.styles.FormHelp.Render("Please resize your terminal window and try again.")
-	instruction2 := m.styles.FormHelp.Render("Press Ctrl+C to cancel or resize terminal window.")
-
-	return warning + "\n\n" + details + "\n\n" + instruction + "\n" + instruction2
+// addFieldLabels maps add-form inputs to their display labels.
+func addFieldLabels() map[int]string {
+	return map[int]string{
+		nameInput:          "Host Name *",
+		hostnameInput:      "Hostname/IP *",
+		userInput:          "User",
+		portInput:          "Port",
+		identityInput:      "Identity File",
+		proxyJumpInput:     "ProxyJump",
+		proxyCommandInput:  "ProxyCommand",
+		optionsInput:       "SSH Options",
+		tagsInput:          "Tags",
+		remoteCommandInput: "Remote Command",
+		requestTTYInput:    "Request TTY",
+	}
 }
 
 // renderTabs renders the tab headers
@@ -410,70 +439,6 @@ func (m *addFormModel) renderTabs() string {
 	}
 
 	return generalTab + "  " + advancedTab
-}
-
-// renderGeneralTab renders the general tab content
-func (m *addFormModel) renderGeneralTab() string {
-	var b strings.Builder
-
-	fields := []struct {
-		index int
-		label string
-	}{
-		{nameInput, "Host Name *"},
-		{hostnameInput, "Hostname/IP *"},
-		{userInput, "User"},
-		{portInput, "Port"},
-		{identityInput, "Identity File"},
-		{proxyJumpInput, "ProxyJump"},
-		{proxyCommandInput, "ProxyCommand"},
-		{tagsInput, "Tags (comma-separated)"},
-	}
-
-	for _, field := range fields {
-		fieldStyle := m.styles.FormField
-		if m.focused == field.index {
-			fieldStyle = m.styles.FocusedLabel
-		}
-		b.WriteString(fieldStyle.Render(field.label))
-		b.WriteString("\n")
-		b.WriteString(m.inputs[field.index].View())
-		b.WriteString("\n")
-		if field.index == tagsInput && m.focused == tagsInput {
-			b.WriteString(m.styles.FormHelp.Render(`  tip: use "hidden" to hide this host from the list`))
-			b.WriteString("\n")
-		}
-		b.WriteString("\n")
-	}
-
-	return b.String()
-}
-
-// renderAdvancedTab renders the advanced tab content
-func (m *addFormModel) renderAdvancedTab() string {
-	var b strings.Builder
-
-	fields := []struct {
-		index int
-		label string
-	}{
-		{optionsInput, "SSH Options"},
-		{remoteCommandInput, "Remote Command"},
-		{requestTTYInput, "Request TTY"},
-	}
-
-	for _, field := range fields {
-		fieldStyle := m.styles.FormField
-		if m.focused == field.index {
-			fieldStyle = m.styles.FocusedLabel
-		}
-		b.WriteString(fieldStyle.Render(field.label))
-		b.WriteString("\n")
-		b.WriteString(m.inputs[field.index].View())
-		b.WriteString("\n\n")
-	}
-
-	return b.String()
 }
 
 // Standalone wrapper for add form

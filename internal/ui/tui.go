@@ -92,11 +92,12 @@ func NewModel(hosts []config.SSHHost, configFile string, searchMode bool, curren
 	// Sort hosts according to the default sort mode
 	sortedHosts := m.sortHosts(visibleHosts)
 
-	// Create the search input
+	// Create the search input. The filter bar draws its own prompt.
 	ti := textinput.New()
-	ti.Placeholder = "Search hosts/tags (regex ok)..."
-	ti.CharLimit = 50
-	ti.Width = 25
+	ti.Prompt = ""
+	ti.Placeholder = "filter hosts (regex ok)"
+	ti.CharLimit = 80
+	ti.Width = 80
 	if searchMode {
 		ti.Focus()
 	}
@@ -107,17 +108,17 @@ func NewModel(hosts []config.SSHHost, configFile string, searchMode bool, curren
 	// Create table columns
 	columns := []table.Column{
 		{Title: "", Width: markerWidth},
-		{Title: "Name", Width: nameWidth},
-		{Title: "Hostname", Width: hostnameWidth},
+		{Title: "NAME", Width: nameWidth},
+		{Title: "HOSTNAME", Width: hostnameWidth},
 		// {Title: "User", Width: 12},                  // Commented to save space
 		// {Title: "Port", Width: 6},                   // Commented to save space
-		{Title: "Tags", Width: tagsWidth},
-		{Title: "Last Login", Width: lastLoginWidth},
+		{Title: "TAGS", Width: tagsWidth},
+		{Title: "LAST LOGIN", Width: lastLoginWidth},
 	}
 
 	// Convert hosts to table rows
 	var rows []table.Row
-	for _, host := range sortedHosts {
+	for i, host := range sortedHosts {
 		// Get ping status indicator
 		statusIndicator := m.getPingStatusIndicator(host.Name)
 
@@ -141,7 +142,7 @@ func NewModel(hosts []config.SSHHost, configFile string, searchMode bool, curren
 		}
 
 		rows = append(rows, table.Row{
-			selectionMarker(false),
+			rowMarker(false, i == 0),
 			statusIndicator + " " + host.Name,
 			host.Hostname,
 			// host.User,        // Commented to save space

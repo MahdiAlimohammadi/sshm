@@ -9,6 +9,7 @@ import (
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 )
 
 // tmuxFormModel is the layout picker shown before opening several hosts in
@@ -148,116 +149,163 @@ func (m *tmuxFormModel) View() string {
 		height = 24
 	}
 
-	context := fmt.Sprintf("%d host(s)", len(m.hosts))
+	context := plural(len(m.hosts), "host")
 	top := renderTopBar(m.styles, width, "tmux", "")
 	crumb := renderBreadcrumb(m.styles, width, "New tmux session", context)
 
-	showPreview := height >= 28
+	stacked := width < 90 || height < 11
+	showPreview := !stacked && height >= 30
 	previewRows := 0
 	if showPreview {
-		previewRows = len(renderLayoutPreview(m.layouts[m.cursor].Layout)) + 3
+		previewRows = len(renderLayoutPreview(m.layouts[m.cursor].Layout)) + 1
 	}
 	notesRows := 1
 	if m.invalid != "" {
 		notesRows++
 	}
-	bodyRows := height - 2 - 1 - 1 - previewRows - notesRows
-	if bodyRows < 4 {
-		bodyRows = 4
-	}
-	stacked := width < 90
-	maxHosts := bodyRows - 2
-	if stacked {
-		maxHosts = bodyRows - 2 - 11
-	}
-	if len(m.hosts) > maxHosts {
-		maxHosts-- // room for the "and N more" line
-	}
-	if maxHosts < 1 {
-		maxHosts = 1
+	// Body area = terminal height minus top bar, breadcrumb, status bar,
+	// notes and optional preview.
+	bodyAvailable := height - 3 - notesRows - previewRows
+	if bodyAvailable < 1 {
+		bodyAvailable = 1
 	}
 
-	hostNameWidth := width/2 - 10
-	if hostNameWidth < 12 {
-		hostNameWidth = 12
-	}
-	descWidth := width - (hostNameWidth + 5) - 24
-	if descWidth < 10 {
-		descWidth = 10
-	}
-
-	hostLines := []string{
-		m.styles.FocusedLabel.Render(fmt.Sprintf("Connect %d host(s) in one tmux window:", len(m.hosts))),
-		"",
-	}
-	shown := len(m.hosts)
-	if shown > maxHosts {
-		shown = maxHosts
-	}
-	for i := 0; i < shown; i++ {
-		hostLines = append(hostLines,
-			m.styles.HelpText.Render(fmt.Sprintf("  %d. %s", i+1, truncateText(m.hosts[i], hostNameWidth))))
-	}
-	if shown < len(m.hosts) {
-		hostLines = append(hostLines,
-			m.styles.HelpText.Render(fmt.Sprintf("  … and %d more", len(m.hosts)-shown)))
-	}
-
-	nameLabelStyle := m.styles.Label
-	if m.nameFocused {
-		nameLabelStyle = m.styles.FocusedLabel
-	}
-	nameLines := []string{
-		"",
-		nameLabelStyle.Render("Session name (optional):"),
-		"",
-		"  " + m.nameInput.View(),
-	}
-
-	layoutLabelStyle := m.styles.Label
-	if !m.nameFocused {
-		layoutLabelStyle = m.styles.FocusedLabel
-	}
-	layoutLines := []string{
-		"",
-		layoutLabelStyle.Render("Layout (↑/↓ to choose):"),
-		"",
-	}
-	for i, info := range m.layouts {
-		cursor := "  "
-		nameStyle := m.styles.HelpText
-		if i == m.cursor {
-			cursor = "▸ "
-			nameStyle = m.styles.FocusedLabel
-		}
-		layoutLines = append(layoutLines, lipgloss.JoinHorizontal(lipgloss.Left,
-			cursor,
-			nameStyle.Render(fmt.Sprintf("%-18s", info.Name)),
-			m.styles.HelpText.Render(truncateText(info.Description, descWidth)),
-		))
-	}
-
-	selected := m.layouts[m.cursor]
 	notes := []string{}
 	if m.invalid != "" {
-		notes = append(notes, m.styles.ErrorText.Render("✖ "+m.invalid))
+		notes = append(notes, m.styles.ErrorText.Render(
+			" "+truncateText("✖ "+m.invalid, max(width-2, 8))))
 	}
 	if len(m.hosts) > 0 {
 		requested := strings.TrimSpace(m.nameInput.Value())
 		session := tmux.SessionName(m.hosts, requested)
-		note := "suffixed if it already exists"
+		note := "suffixed if it exists"
 		if requested == "" {
-			note = "automatic name, " + note
+			note = "auto name, " + note
 		}
 		notes = append(notes, m.styles.SortInfo.Render(
-			truncateText("Session: "+session+" ("+note+")", width-2)))
+			" "+truncateText("Creates "+session+" ("+note+")", max(width-2, 8))))
 	}
 
-	left := lipgloss.JoinVertical(lipgloss.Left, hostLines...)
-	right := lipgloss.JoinVertical(lipgloss.Left, append(nameLines, layoutLines...)...)
-	body := lipgloss.JoinHorizontal(lipgloss.Top, left, "    ", right)
+	hostHeader := m.styles.FocusedLabel.Render(
+		truncateText(fmt.Sprintf("Connect %s in one window:", plural(len(m.hosts), "host")), width-2))
+	layoutLabelStyle := m.styles.Label
+	if !m.nameFocused {
+		layoutLabelStyle = m.styles.FocusedLabel
+	}
+
+	layoutLine := func(info tmux.LayoutInfo, selected bool, descWidth, rowWidth int) string {
+		cursor := "  "
+		if selected {
+			cursor = "▸ "
+		}
+		line := fmt.Sprintf("%s%-18s %s", cursor,
+			truncateText(info.Name, 18), truncateText(info.Description, descWidth))
+		if selected && rowWidth > 0 {
+			return highlightRow(m.styles, rowWidth, line)
+		}
+		return m.styles.HelpText.Render(truncateText(line, max(rowWidth, 1)))
+	}
+
+	hostLines := func(maxHosts, maxLines, rowWidth int) []string {
+		if maxLines <= 0 || len(m.hosts) == 0 {
+			return nil
+		}
+		if maxLines == 1 {
+			summary := "Hosts: " + strings.Join(m.hosts, ", ")
+			return []string{m.styles.HelpText.Render(truncateText(summary, rowWidth))}
+		}
+		if maxHosts < 1 {
+			maxHosts = 1
+		}
+		shown := len(m.hosts)
+		if shown > maxHosts {
+			shown = maxHosts
+		}
+		if shown > maxLines-1 {
+			shown = maxLines - 1
+		}
+		lines := []string{hostHeader}
+		for i := 0; i < shown; i++ {
+			lines = append(lines, m.styles.HelpText.Render(
+				truncateText(fmt.Sprintf("  %d. %s", i+1, m.hosts[i]), rowWidth)))
+		}
+		if shown < len(m.hosts) {
+			more := m.styles.HelpText.Render(
+				truncateText(fmt.Sprintf("  … and %d more", len(m.hosts)-shown), rowWidth))
+			if len(lines)+1 <= maxLines {
+				lines = append(lines, more)
+			} else if len(lines) > 1 {
+				lines[len(lines)-1] = more
+			}
+		}
+		return lines
+	}
+	layoutLabel := func() string {
+		return ansi.Truncate(" "+layoutLabelStyle.Render("Layout (↑/↓):"), width, "…")
+	}
+
+	var body string
 	if stacked {
-		body = lipgloss.JoinVertical(lipgloss.Left, left, "", right)
+		// Stacked layout for narrow or short terminals: host list, session
+		// name row, then the layout list. Very short terminals scroll the
+		// layout list around the cursor and drop the host list first.
+		layoutRows := min(len(m.layouts), max(bodyAvailable-2, 1))
+		startLayout := 0
+		if m.cursor >= layoutRows {
+			startLayout = m.cursor - layoutRows + 1
+		}
+		if startLayout+layoutRows > len(m.layouts) {
+			startLayout = max(len(m.layouts)-layoutRows, 0)
+		}
+		hostBudget := bodyAvailable - 2 - layoutRows
+		m.nameInput.Width = max(8, width-13)
+		left := hostLines(hostBudget, hostBudget, max(width-8, 8))
+		sessionRow := inlineFormRow(m.styles, width, 9, "Session:", m.nameFocused, m.nameInput.View())
+		lines := append([]string{}, left...)
+		lines = append(lines, sessionRow, layoutLabel())
+		descWidth := max(width-24, 10)
+		for i := startLayout; i < startLayout+layoutRows; i++ {
+			lines = append(lines, layoutLine(m.layouts[i], i == m.cursor, descWidth, width))
+		}
+		body = lipgloss.JoinVertical(lipgloss.Left, lines...)
+	} else {
+		// Side-by-side layout for wide terminals.
+		leftWidth := max(22, width/3)
+		rightWidth := width - leftWidth - 4
+		if rightWidth < 24 {
+			rightWidth = 24
+		}
+		maxHosts := bodyAvailable - 1 // minus the header line
+		if maxHosts < 1 {
+			maxHosts = 1
+		}
+		if len(m.hosts) > maxHosts && maxHosts > 1 {
+			maxHosts--
+		}
+		left := hostLines(maxHosts, bodyAvailable, max(leftWidth-4, 8))
+		m.nameInput.Width = max(8, rightWidth-13)
+		right := []string{
+			inlineFormRow(m.styles, rightWidth, 9, "Session:", m.nameFocused, m.nameInput.View()),
+			layoutLabel(),
+		}
+		descWidth := max(rightWidth-24, 10)
+		for i, info := range m.layouts {
+			right = append(right, layoutLine(info, i == m.cursor, descWidth, rightWidth))
+		}
+		var rows []string
+		count := max(len(left), len(right))
+		for i := 0; i < count; i++ {
+			leftLine := ""
+			if i < len(left) {
+				leftLine = left[i]
+			}
+			rightLine := ""
+			if i < len(right) {
+				rightLine = right[i]
+			}
+			rows = append(rows, padANSI(leftLine, leftWidth)+"    "+rightLine)
+		}
+		body = lipgloss.JoinVertical(lipgloss.Left, rows...)
 	}
 
 	footerLeft := strings.Join([]string{
@@ -266,13 +314,13 @@ func (m *tmuxFormModel) View() string {
 		keyHint(m.styles, "ESC", "cancel"),
 	}, "  ")
 	footer := renderStatusBar(m.styles, width, footerLeft,
-		m.styles.StatusCount.Render(layoutDisplayName(selected.Layout)))
+		m.styles.StatusCount.Render(layoutDisplayName(m.layouts[m.cursor].Layout)))
 
-	parts := []string{top, crumb, "", body, ""}
+	parts := []string{top, crumb, body}
 	if showPreview {
-		preview := []string{m.styles.Label.Render("Preview:"), ""}
-		preview = append(preview, renderLayoutPreview(selected.Layout)...)
-		parts = append(parts, lipgloss.JoinVertical(lipgloss.Left, preview...), "")
+		preview := []string{" " + m.styles.Label.Render("Preview:")}
+		preview = append(preview, renderLayoutPreview(m.layouts[m.cursor].Layout)...)
+		parts = append(parts, lipgloss.JoinVertical(lipgloss.Left, preview...))
 	}
 	parts = append(parts, lipgloss.JoinVertical(lipgloss.Left, notes...))
 

@@ -15,6 +15,7 @@ import (
 type recentFormModel struct {
 	sessions []tmux.RecentSession
 	cursor   int
+	offset   int
 	styles   Styles
 	width    int
 	height   int
@@ -86,41 +87,57 @@ func (m *recentFormModel) View() string {
 
 	top := renderTopBar(m.styles, width, "recent", "")
 	crumb := renderBreadcrumb(m.styles, width, "Recent tmux sessions",
-		fmt.Sprintf("%d saved", len(m.sessions)))
+		plural(len(m.sessions), "session")+" saved")
 
 	var lines []string
 	if len(m.sessions) == 0 {
-		lines = append(lines,
-			"",
-			m.styles.HelpText.Render("  No recent tmux sessions yet."),
-			m.styles.HelpText.Render("  Mark hosts and press t (or Ctrl+T) to create one."),
-		)
+		lines = append(lines, "", m.styles.HelpText.Render("  No recent tmux sessions yet."))
+		lines = append(lines, wrapStyled(m.styles.HelpText, width, "  ",
+			"Mark hosts and press t (or Ctrl+T) to create one.")...)
 	} else {
+		maxRows := (height - 5) / 2
+		if maxRows < 1 {
+			maxRows = 1
+		}
+		if m.cursor < m.offset {
+			m.offset = m.cursor
+		}
+		if m.cursor >= m.offset+maxRows {
+			m.offset = m.cursor - maxRows + 1
+		}
+		if m.offset < 0 {
+			m.offset = 0
+		}
+		end := m.offset + maxRows
+		if end > len(m.sessions) {
+			end = len(m.sessions)
+		}
 		lines = append(lines, "")
-		for i, session := range m.sessions {
+		nameWidth := min(22, max(8, width/3))
+		layoutWidth := min(16, max(8, width/4))
+		for i := m.offset; i < end; i++ {
+			session := m.sessions[i]
 			cursor := "  "
-			nameStyle := m.styles.HelpText
 			if i == m.cursor {
 				cursor = "▸ "
-				nameStyle = m.styles.FocusedLabel
 			}
 			when := ""
 			if !session.Created.IsZero() {
 				when = formatTimeAgo(session.Created)
 			}
-			hostsLabel := fmt.Sprintf("%d hosts", len(session.Hosts))
-			if len(session.Hosts) == 1 {
-				hostsLabel = "1 host"
+			hostsLabel := plural(len(session.Hosts), "host")
+			line := fmt.Sprintf("%s%-*s %-*s %-8s %s", cursor,
+				nameWidth, truncateText(session.Name, nameWidth),
+				layoutWidth, truncateText(layoutDisplayName(session.Layout), layoutWidth),
+				hostsLabel, when)
+			line = truncateText(line, width-1)
+			if i == m.cursor {
+				lines = append(lines, highlightRow(m.styles, width, line))
+			} else {
+				lines = append(lines, m.styles.HelpText.Render(line))
 			}
-			lines = append(lines,
-				lipgloss.JoinHorizontal(lipgloss.Left,
-					cursor,
-					nameStyle.Render(fmt.Sprintf("%-22s", session.Name)),
-					m.styles.HelpText.Render(fmt.Sprintf("%-16s %-8s %s",
-						layoutDisplayName(session.Layout), hostsLabel, when)),
-				),
-				m.styles.HelpText.Render("    "+truncateText(strings.Join(session.Hosts, ", "), width-8)),
-			)
+			lines = append(lines, m.styles.HelpText.Render(
+				"    "+truncateText(strings.Join(session.Hosts, ", "), max(width-6, 8))))
 		}
 	}
 
@@ -129,7 +146,7 @@ func (m *recentFormModel) View() string {
 		keyHint(m.styles, "ESC", "back"),
 	}, "  ")
 	footer := renderStatusBar(m.styles, width, footerLeft,
-		m.styles.StatusCount.Render(fmt.Sprintf("%d sessions", len(m.sessions))))
+		m.styles.StatusCount.Render(plural(len(m.sessions), "session")))
 
 	content := lipgloss.JoinVertical(lipgloss.Left,
 		top,

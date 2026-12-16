@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 )
 
 type fileSelectorModel struct {
@@ -134,29 +135,64 @@ func (m *fileSelectorModel) Update(msg tea.Msg) (*fileSelectorModel, tea.Cmd) {
 }
 
 func (m *fileSelectorModel) View() string {
-	var b strings.Builder
+	width := m.width
+	height := m.height
+	if width <= 0 {
+		width = 80
+	}
+	if height <= 0 {
+		height = 24
+	}
 
-	b.WriteString(m.styles.FormTitle.Render(m.title))
-	b.WriteString("\n\n")
+	title := strings.TrimSpace(strings.TrimSuffix(m.title, ":"))
+	if title == "" {
+		title = "Select config file"
+	}
+	top := renderTopBar(m.styles, width, "config", "")
+	crumb := renderBreadcrumb(m.styles, width, title, plural(len(m.files), "file"))
 
+	var body []string
 	if len(m.files) == 0 {
-		b.WriteString(m.styles.Error.Render("No SSH config files found."))
-		b.WriteString("\n\n")
-		b.WriteString(m.styles.FormHelp.Render("Esc: cancel"))
-		return b.String()
-	}
-
-	for i, displayName := range m.displayNames {
-		if i == m.selected {
-			b.WriteString(m.styles.Selected.Render(fmt.Sprintf("▶ %s", displayName)))
-		} else {
-			b.WriteString(fmt.Sprintf("  %s", displayName))
+		body = append(body,
+			"",
+			m.styles.HelpText.Render("  No SSH config files found."),
+		)
+	} else {
+		visible := height - 3 // top bar, breadcrumb, status bar
+		if visible < 1 {
+			visible = 1
 		}
-		b.WriteString("\n")
+		start := 0
+		if m.selected >= visible {
+			start = m.selected - visible + 1
+		}
+		end := start + visible
+		if end > len(m.displayNames) {
+			end = len(m.displayNames)
+		}
+		for i := start; i < end; i++ {
+			displayName := m.displayNames[i]
+			if i == m.selected {
+				body = append(body, highlightRow(m.styles, width,
+					fmt.Sprintf(" ▸ %s", truncateText(displayName, width-6))))
+			} else {
+				body = append(body, m.styles.HelpText.Render("   "+truncateText(displayName, width-6)))
+			}
+		}
 	}
 
-	b.WriteString("\n")
-	b.WriteString(m.styles.FormHelp.Render("↑/↓: navigate • Enter: select • Esc: cancel"))
+	footerLeft := strings.Join([]string{
+		keyHint(m.styles, "↑/↓", "navigate"),
+		keyHint(m.styles, "ENTER", "select"),
+		keyHint(m.styles, "ESC", "cancel"),
+	}, "  ")
+	footerRight := m.styles.StatusCount.Render(fmt.Sprintf("%d/%d", m.selected+1, len(m.files)))
+	if len(m.files) == 0 {
+		footerRight = ""
+	}
+	footer := renderStatusBar(m.styles, width, footerLeft, footerRight)
 
-	return b.String()
+	content := lipgloss.JoinVertical(lipgloss.Left, append([]string{top, crumb}, body...)...)
+	content = pinFooter(content, footer, height)
+	return m.styles.App.Width(width).Height(height).Render(content)
 }

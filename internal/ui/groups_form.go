@@ -113,7 +113,7 @@ func (m *groupsModel) View() string {
 		height = 24
 	}
 
-	info := fmt.Sprintf("%d group(s)", len(m.groups))
+	info := plural(len(m.groups), "group")
 	if m.message != "" {
 		info += "  ·  " + m.message
 	}
@@ -122,11 +122,9 @@ func (m *groupsModel) View() string {
 
 	var body []string
 	if len(m.groups) == 0 {
-		body = append(body,
-			"",
-			m.styles.HelpText.Render("  No groups yet."),
-			m.styles.HelpText.Render("  Mark hosts in the host list and press G to create one."),
-		)
+		body = append(body, "", m.styles.HelpText.Render("  No groups yet."))
+		body = append(body, wrapStyled(m.styles.HelpText, width, "  ",
+			"Mark hosts in the host list and press G to create one.")...)
 	} else {
 		maxRows := (height - 8) / 2
 		if maxRows < 1 {
@@ -149,10 +147,8 @@ func (m *groupsModel) View() string {
 		for i := m.offset; i < end; i++ {
 			group := m.groups[i]
 			cursor := "  "
-			nameStyle := m.styles.HelpText
 			if i == m.cursor {
 				cursor = "▸ "
-				nameStyle = m.styles.FocusedLabel
 			}
 			hostsLabel := fmt.Sprintf("%d hosts", len(group.Hosts))
 			if len(group.Hosts) == 1 {
@@ -162,14 +158,16 @@ func (m *groupsModel) View() string {
 			if !group.Updated.IsZero() {
 				when = formatTimeAgo(group.Updated)
 			}
-			body = append(body,
-				lipgloss.JoinHorizontal(lipgloss.Left,
-					cursor,
-					nameStyle.Render(fmt.Sprintf("%-24s", truncateText(group.Name, 24))),
-					m.styles.HelpText.Render(fmt.Sprintf("%-9s %s", hostsLabel, when)),
-				),
-				m.styles.HelpText.Render("    "+truncateText(strings.Join(group.Hosts, ", "), width-8)),
-			)
+			line := fmt.Sprintf("%s%-24s %-9s %s", cursor,
+				truncateText(group.Name, 24), hostsLabel, when)
+			line = truncateText(line, width-1)
+			if i == m.cursor {
+				body = append(body, highlightRow(m.styles, width, line))
+			} else {
+				body = append(body, m.styles.HelpText.Render(line))
+			}
+			body = append(body, m.styles.HelpText.Render(
+				"    "+truncateText(strings.Join(group.Hosts, ", "), max(width-6, 8))))
 		}
 	}
 
@@ -178,15 +176,15 @@ func (m *groupsModel) View() string {
 		footerLeft = m.styles.ErrorText.Render(fmt.Sprintf("Delete group %q? y/N", m.confirmDelete))
 	} else {
 		footerLeft = strings.Join([]string{
-			keyHint(m.styles, "ENTER", "open in tmux"),
+			keyHint(m.styles, "ENTER", "tmux"),
 			keyHint(m.styles, "e", "edit"),
 			keyHint(m.styles, "a", "new"),
-			keyHint(m.styles, "d", "delete"),
+			keyHint(m.styles, "d", "del"),
 			keyHint(m.styles, "ESC", "back"),
 		}, "  ")
 	}
 	footer := renderStatusBar(m.styles, width, footerLeft,
-		m.styles.StatusCount.Render(fmt.Sprintf("%d groups", len(m.groups))))
+		m.styles.StatusCount.Render(plural(len(m.groups), "group")))
 
 	content := lipgloss.JoinVertical(lipgloss.Left,
 		top,

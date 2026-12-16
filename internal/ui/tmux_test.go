@@ -16,8 +16,8 @@ func TestSpaceMarksAndUnmarksHost(t *testing.T) {
 	if got := m.selectedHosts; len(got) != 1 || got[0] != "server1" {
 		t.Fatalf("selectedHosts = %v, want [server1]", got)
 	}
-	if rows := m.table.Rows(); len(rows) == 0 || rows[0][0] != "[x]" {
-		t.Errorf("first row marker = %q, want [x]", rows[0][0])
+	if rows := m.table.Rows(); len(rows) == 0 || rows[0][0] != "▸[x]" {
+		t.Errorf("first row marker = %q, want ▸[x]", rows[0][0])
 	}
 
 	m, _ = press(t, m, spaceKey)

@@ -112,6 +112,7 @@ type Model struct {
 	groupsForm       *groupsModel
 	groupForm        *groupFormModel
 	groupFormOrigin  ViewMode
+	tmuxOrigin       ViewMode
 
 	// Terminal size and styles
 	width  int
@@ -148,9 +149,9 @@ func (m *Model) updateTableStyles() {
 		Foreground(headerColor).
 		Background(lipgloss.Color(K9sPanel)).
 		Bold(true)
-	s.Cell = s.Cell.
-		Foreground(lipgloss.Color(K9sText)).
-		Background(lipgloss.Color(K9sBackground))
-
+	// Cells must not set foreground, background or any other style: the table
+	// component highlights the selected row by applying Selected around the
+	// already-rendered cells, and any ANSI reset inside a cell would cancel
+	// that highlight. The app-level background and foreground apply instead.
 	m.table.SetStyles(s)
 }

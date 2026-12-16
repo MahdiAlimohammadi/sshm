@@ -226,17 +226,22 @@ func (m *groupFormModel) View() string {
 	if m.previous != "" {
 		title = "Groups › Edit " + m.previous
 	}
+	crumbInfo := plural(len(m.selectedHosts()), "host") + " selected"
+	if m.invalid != "" {
+		crumbInfo = "✖ " + m.invalid
+	}
 	top := renderTopBar(m.styles, width, "groups", "")
-	crumb := renderBreadcrumb(m.styles, width, title, fmt.Sprintf("%d host(s) selected", len(m.selectedHosts())))
+	crumb := renderBreadcrumb(m.styles, width, title, crumbInfo)
 
+	m.nameInput.Width = max(min(width-12, 48), 10)
 	nameLabel := m.styles.Label
 	if m.nameFocused {
 		nameLabel = m.styles.FocusedLabel
 	}
-	nameLine := lipgloss.JoinHorizontal(lipgloss.Left,
+	nameLine := truncateANSI(lipgloss.JoinHorizontal(lipgloss.Left,
 		nameLabel.Render("Name: "),
 		m.nameInput.View(),
-	)
+	), width)
 
 	hostLabel := m.styles.Label
 	if !m.nameFocused {
@@ -246,7 +251,7 @@ func (m *groupFormModel) View() string {
 		"",
 		nameLine,
 		"",
-		hostLabel.Render("Hosts (Tab to focus, Space to toggle):"),
+		truncateANSI(hostLabel.Render("Hosts (Tab to focus, Space to toggle):"), width),
 		"",
 	}
 
@@ -268,45 +273,36 @@ func (m *groupFormModel) View() string {
 		end = len(m.allHosts)
 	}
 	if len(m.allHosts) == 0 {
-		body = append(body, m.styles.HelpText.Render("  No hosts in the current config."))
+		body = append(body, truncateANSI(m.styles.HelpText.Render("  No hosts in the current config."), width))
 	}
 	for i := m.offset; i < end; i++ {
 		host := m.allHosts[i]
 		cursor := "  "
-		nameStyle := m.styles.HelpText
 		if i == m.cursor {
 			cursor = "▸ "
-			nameStyle = m.styles.FocusedLabel
 		}
-		body = append(body,
-			lipgloss.JoinHorizontal(lipgloss.Left,
-				cursor,
-				m.styles.HelpText.Render(selectionMarker(m.selected[host.Name])+" "),
-				nameStyle.Render(fmt.Sprintf("%-28s", truncateText(host.Name, 28))),
-				m.styles.HelpText.Render(truncateText(host.Hostname, max(width-40, 10))),
-			),
-		)
+		line := fmt.Sprintf("%s%s %-28s %s", cursor, selectionMarker(m.selected[host.Name]),
+			truncateText(host.Name, 28), truncateText(host.Hostname, max(width-40, 10)))
+		line = truncateText(line, width-1)
+		if i == m.cursor {
+			body = append(body, highlightRow(m.styles, width, line))
+		} else {
+			body = append(body, m.styles.HelpText.Render(line))
+		}
 	}
 
 	footerLeft := strings.Join([]string{
-		keyHint(m.styles, "TAB", "name/list"),
+		keyHint(m.styles, "TAB", "focus"),
 		keyHint(m.styles, "SPACE", "toggle"),
 		keyHint(m.styles, "ENTER", "save"),
 		keyHint(m.styles, "ESC", "cancel"),
 	}, "  ")
-	footer := renderStatusBar(m.styles, width, footerLeft,
-		m.styles.StatusCount.Render(fmt.Sprintf("%d selected", len(m.selectedHosts()))))
-
-	var extra []string
-	if m.invalid != "" {
-		extra = append(extra, m.styles.ErrorText.Render("✖ "+m.invalid))
-	}
+	footer := renderStatusBar(m.styles, width, footerLeft, "")
 
 	content := lipgloss.JoinVertical(lipgloss.Left,
 		top,
 		crumb,
 		lipgloss.JoinVertical(lipgloss.Left, body...),
-		lipgloss.JoinVertical(lipgloss.Left, extra...),
 	)
 	content = pinFooter(content, footer, height)
 

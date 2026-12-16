@@ -144,3 +144,23 @@ func selectionMarker(selected bool) string {
 	}
 	return "[ ]"
 }
+
+// rowMarker combines the cursor arrow with the tmux mark checkbox. Every row
+// gets the same four-cell layout so columns stay aligned.
+func rowMarker(selected, cursor bool) string {
+	if cursor {
+		return "▸" + selectionMarker(selected)
+	}
+	return " " + selectionMarker(selected)
+}
+
+// removeSelectedHost drops a host from the tmux marks, if present.
+func (m *Model) removeSelectedHost(name string) {
+	kept := m.selectedHosts[:0]
+	for _, selected := range m.selectedHosts {
+		if selected != name {
+			kept = append(kept, selected)
+		}
+	}
+	m.selectedHosts = kept
+}

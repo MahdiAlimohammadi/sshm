@@ -104,8 +104,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.ready = true
 
 		// Update table height and columns based on new window size
-		m.updateTableHeight()
-		m.updateTableColumns()
+		m.searchInput.Width = max(m.width-8, 12)
+		m.updateTableStyles()
+		m.updateTableRows()
 
 		// Update sub-forms if they exist
 		if m.addForm != nil {
@@ -122,6 +123,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.moveForm.width = m.width
 			m.moveForm.height = m.height
 			m.moveForm.styles = m.styles
+			if m.moveForm.fileSelector != nil {
+				m.moveForm.fileSelector.width = m.width
+				m.moveForm.fileSelector.height = m.height
+				m.moveForm.fileSelector.styles = m.styles
+			}
 		}
 		if m.infoForm != nil {
 			m.infoForm.width = m.width
@@ -410,7 +416,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// Close help: return to list view
 		m.viewMode = ViewList
 		m.helpForm = nil
-		m.table.Focus()
+		m.focusTable()
 		return m, nil
 
 	case tmuxSubmitMsg:
@@ -469,10 +475,17 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case tmuxCancelMsg:
-		// Cancel: return to list view, back to the search when it was open
+		// Cancel: return to where the tmux picker was opened from
 		m.viewMode = ViewList
 		m.tmuxForm = nil
 		m.recentForm = nil
+		if m.tmuxOrigin == ViewGroups && m.groupStore != nil {
+			m.tmuxOrigin = ViewList
+			m.refreshGroups("")
+			m.viewMode = ViewGroups
+			return m, nil
+		}
+		m.tmuxOrigin = ViewList
 		if m.searchMode {
 			m.searchInput.Focus()
 		} else {
@@ -663,11 +676,13 @@ func (m Model) handleListViewKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if m.searchMode {
 			// Move the selection while the focus stays in the search input
 			m.table.MoveUp(1)
+			m.updateTableRows()
 			return m, nil
 		}
 	case "down", "ctrl+n":
 		if m.searchMode {
 			m.table.MoveDown(1)
+			m.updateTableRows()
 			return m, nil
 		}
 	case "tab":
@@ -698,13 +713,13 @@ func (m Model) handleListViewKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 			// Refresh the hosts list
-			var hosts []config.SSHHost
+			var parsedHosts []config.SSHHost
 			var parseErr error
 
 			if m.configFile != "" {
-				hosts, parseErr = config.ParseSSHConfigFile(m.configFile)
+				parsedHosts, parseErr = config.ParseSSHConfigFile(m.configFile)
 			} else {
-				hosts, parseErr = config.ParseSSHConfig()
+				parsedHosts, parseErr = config.ParseSSHConfig()
 			}
 
 			if parseErr != nil {
@@ -714,8 +729,11 @@ func (m Model) handleListViewKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.table.Focus()
 				return m, nil
 			}
-			m.allHosts = hosts
-			m.hosts = m.sortHosts(m.applyVisibilityFilter(hosts))
+			if m.deleteHost != nil {
+				m.removeSelectedHost(m.deleteHost.Name)
+			}
+			m.allHosts = parsedHosts
+			m.hosts = m.sortHosts(m.applyVisibilityFilter(parsedHosts))
 
 			// Reapply search filter if there is one active
 			if m.searchInput.Value() != "" {
@@ -963,7 +981,12 @@ func (m Model) handleListViewKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.applySearchFilter()
 		}
 	} else {
+		before := m.table.Cursor()
 		m.table, cmd = m.table.Update(msg)
+		if m.table.Cursor() != before {
+			// Redraw the cursor arrow on the newly selected row.
+			m.updateTableRows()
+		}
 	}
 
 	return m, cmd
@@ -986,8 +1009,15 @@ func (m *Model) applySearchFilter() {
 	} else {
 		m.filteredHosts = m.sortHosts(m.hosts)
 	}
+	// Rebuild the rows first so the cursor can be clamped to the new result
+	// set, then select the first match and redraw its cursor marker.
 	m.updateTableRows()
-	m.table.SetCursor(0)
+	if len(m.filteredHosts) > 0 {
+		m.table.SetCursor(0)
+	} else {
+		m.table.SetCursor(-1)
+	}
+	m.updateTableRows()
 }
 
 // focusTable gives the keyboard focus back to the host table
@@ -1026,6 +1056,7 @@ func (m Model) openTmuxForm() (tea.Model, tea.Cmd) {
 	if len(hosts) == 0 {
 		return m, m.flashError("No host to open in tmux.")
 	}
+	m.tmuxOrigin = ViewList
 	m.tmuxForm = NewTmuxForm(hosts, m.styles, m.width, m.height)
 	m.viewMode = ViewTmux
 	return m, m.tmuxForm.Init()
@@ -1073,6 +1104,7 @@ func (m Model) openGroupInTmux(group groups.Group) (tea.Model, tea.Cmd) {
 	if len(group.Hosts) == 0 {
 		return m, m.flashError(fmt.Sprintf("Group %q has no hosts.", group.Name))
 	}
+	m.tmuxOrigin = ViewGroups
 	m.tmuxForm = NewTmuxFormFor(group.Hosts, group.Name, m.styles, m.width, m.height)
 	m.viewMode = ViewTmux
 	return m, m.tmuxForm.Init()

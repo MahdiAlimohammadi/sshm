@@ -156,7 +156,11 @@ func (m Model) renderFilterBar(width int) string {
 		prompt = "> "
 		style = m.styles.SearchFocused
 	}
-	return renderBar(style, width, prompt+m.searchInput.View(), "")
+	content := prompt + m.searchInput.View()
+	if !m.searchMode && m.searchInput.Value() == "" {
+		content = prompt + m.styles.HelpText.Render("filter hosts (regex ok)")
+	}
+	return renderBar(style, width, content, "")
 }
 
 func (m Model) listFooterKeys() string {
@@ -182,15 +186,34 @@ func (m Model) listFooterKeys() string {
 	}, "  ")
 }
 
-// renderDeleteOverlay draws the delete confirmation over the dashboard.
+// renderDeleteOverlay draws the delete confirmation over the dashboard frame.
 func (m Model) renderDeleteOverlay(width, height int) string {
-	confirmation := m.renderDeleteConfirmation()
-	centered := lipgloss.Place(width, height, lipgloss.Center, lipgloss.Center, confirmation)
-	return m.styles.App.Width(width).Height(height).Render(centered)
+	top := renderTopBar(m.styles, width, m.contextLabel(), m.versionLabel())
+	crumb := renderBreadcrumb(m.styles, width, "Hosts › Delete host", "confirmation required")
+
+	bodyHeight := height - 3
+	if bodyHeight < 1 {
+		bodyHeight = 1
+	}
+	centered := lipgloss.Place(width, bodyHeight, lipgloss.Center, lipgloss.Center, m.renderDeleteConfirmation(width, bodyHeight))
+
+	footerLeft := strings.Join([]string{
+		keyHint(m.styles, "ENTER", "confirm"),
+		keyHint(m.styles, "ESC", "cancel"),
+	}, "  ")
+	footer := renderStatusBar(m.styles, width, footerLeft,
+		m.styles.ErrorText.Render("DELETE MODE"))
+
+	content := lipgloss.JoinVertical(lipgloss.Left, top, crumb, centered)
+	content = pinFooter(content, footer, height)
+	return m.styles.App.Width(width).Height(height).Render(content)
 }
 
-// renderDeleteConfirmation renders a clean delete confirmation dialog
-func (m Model) renderDeleteConfirmation() string {
+// renderDeleteConfirmation renders a clean delete confirmation dialog. It is
+// capped to the terminal width and wraps long host names so it never overflows.
+// On short terminals it drops the decorative blank lines and vertical padding
+// so the confirmation still fits above the footer.
+func (m Model) renderDeleteConfirmation(termWidth, maxHeight int) string {
 	// Remove emojis (uncertain width depending on terminal) to stabilize the frame
 	title := "DELETE SSH HOST"
 	hostName := ""
@@ -201,45 +224,140 @@ func (m Model) renderDeleteConfirmation() string {
 	action := "This action cannot be undone."
 	help := "Enter: confirm • Esc: cancel"
 
+	compact := maxHeight > 0 && maxHeight < 12
+
 	// Individual styles (do not affect width via internal centering)
-	titleStyle := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("196"))
-	questionStyle := lipgloss.NewStyle()
-	actionStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("203"))
-	helpStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("241"))
+	titleStyle := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(K9sRed))
+	questionStyle := lipgloss.NewStyle().Foreground(lipgloss.Color(K9sText))
+	actionStyle := lipgloss.NewStyle().Foreground(lipgloss.Color(K9sYellow))
+	helpStyle := lipgloss.NewStyle().Foreground(lipgloss.Color(K9sMuted))
 
-	lines := []string{
-		titleStyle.Render(title),
-		"",
-		questionStyle.Render(question),
-		"",
-		actionStyle.Render(action),
-		"",
-		helpStyle.Render(help),
-	}
-
-	// Compute the real maximum width (ANSI-safe via lipgloss.Width)
-	maxw := 0
-	for _, ln := range lines {
-		w := lipgloss.Width(ln)
-		if w > maxw {
+	// Content width = total width - border (2) - horizontal padding (4) - margin.
+	maxw := 40
+	for _, text := range []string{title, question, action, help} {
+		if w := lipgloss.Width(text); w > maxw {
 			maxw = w
 		}
 	}
-	// Minimal width for aesthetics
-	if maxw < 40 {
-		maxw = 40
+	if termWidth > 0 {
+		limit := termWidth - 8
+		if limit < 1 {
+			limit = 1
+		}
+		if maxw > limit {
+			maxw = limit
+		}
+	}
+	if maxw < 1 {
+		maxw = 1
 	}
 
-	// Build the raw text block (without centering) then apply the container style
-	raw := strings.Join(lines, "\n")
+	padLine := lipgloss.NewStyle().Width(maxw)
 
-	// Container style: wider horizontal padding, stable border
+	type dialogLine struct {
+		style lipgloss.Style
+		text  string
+	}
+	makeSection := func(style lipgloss.Style, text string) []dialogLine {
+		parts := wrapText(text, maxw)
+		lines := make([]dialogLine, len(parts))
+		for i, part := range parts {
+			lines[i] = dialogLine{style: style, text: part}
+		}
+		return lines
+	}
+
+	sections := [][]dialogLine{
+		makeSection(titleStyle, title),
+		makeSection(questionStyle, question),
+		makeSection(actionStyle, action),
+		makeSection(helpStyle, help),
+	}
+
+	// Fit the dialog into the available height: first drop decorative blank
+	// lines, then less important sections, then clamp the question itself.
+	if maxHeight > 0 {
+		overhead := 2 // rounded border
+		if !compact {
+			overhead += 2 // vertical padding
+		}
+		budget := maxHeight - overhead
+		if budget < 1 {
+			budget = 1
+		}
+		includeBlanks := !compact
+		for {
+			total := 0
+			for _, section := range sections {
+				total += len(section)
+			}
+			if includeBlanks && len(sections) > 1 {
+				total += len(sections) - 1
+			}
+			if total <= budget {
+				break
+			}
+			if includeBlanks {
+				includeBlanks = false
+				continue
+			}
+			if len(sections) > 1 {
+				sections = sections[:len(sections)-1]
+				continue
+			}
+			if len(sections) == 1 && len(sections[0]) > budget {
+				sections[0] = sections[0][:budget]
+				last := &sections[0][len(sections[0])-1]
+				last.text = truncateText(last.text, maxw)
+			}
+			break
+		}
+
+		var flat []dialogLine
+		for i, section := range sections {
+			if i > 0 && includeBlanks {
+				flat = append(flat, dialogLine{})
+			}
+			flat = append(flat, section...)
+		}
+		out := make([]string, len(flat))
+		for i, line := range flat {
+			if line.style.Value() == "" && line.text == "" {
+				out[i] = strings.Repeat(" ", maxw)
+				continue
+			}
+			out[i] = line.style.Render(padLine.Render(line.text))
+		}
+		return buildDeleteBox(strings.Join(out, "\n"), compact)
+	}
+
+	var out []string
+	add := func(style lipgloss.Style, text string) {
+		for _, part := range wrapText(text, maxw) {
+			out = append(out, style.Render(padLine.Render(part)))
+		}
+	}
+	add(titleStyle, title)
+	out = append(out, strings.Repeat(" ", maxw))
+	add(questionStyle, question)
+	out = append(out, strings.Repeat(" ", maxw))
+	add(actionStyle, action)
+	out = append(out, strings.Repeat(" ", maxw))
+	add(helpStyle, help)
+	return buildDeleteBox(strings.Join(out, "\n"), compact)
+}
+
+// buildDeleteBox wraps the confirmation text in the red k9s-styled box.
+func buildDeleteBox(raw string, compact bool) string {
 	box := lipgloss.NewStyle().
 		Border(lipgloss.RoundedBorder()).
-		BorderForeground(lipgloss.Color("196")).
-		PaddingTop(1).PaddingBottom(1).PaddingLeft(2).PaddingRight(2).
-		Width(maxw + 4) // +4 = internal margin (2 spaces of left/right padding)
-
+		BorderForeground(lipgloss.Color(K9sRed)).
+		Background(lipgloss.Color(K9sPanel))
+	if compact {
+		box = box.Padding(0, 2)
+	} else {
+		box = box.Padding(1, 2)
+	}
 	return box.Render(raw)
 }
 

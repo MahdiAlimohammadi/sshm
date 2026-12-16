@@ -9,6 +9,7 @@ import (
 
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 )
 
 const (
@@ -355,61 +356,6 @@ func (m *editFormModel) handleEditNavigation(key string) tea.Cmd {
 	return m.updateFocus()
 }
 
-// getMinimumHeight calculates the minimum height needed to display the edit form
-func (m *editFormModel) getMinimumHeight() int {
-	// Title: 1 line + 2 newlines = 3
-	titleLines := 3
-	// Config file info: 1 line + 2 newlines = 3
-	configLines := 3
-	// Host Names section: title (1) + spacing (2) = 3
-	hostSectionLines := 3
-	// Host inputs: number of hosts * 3 lines each (reduced from 4)
-	hostLines := len(m.hostInputs) * 3
-	// Properties section: title (1) + spacing (2) = 3
-	propertiesSectionLines := 3
-	// Tabs: 1 line + 2 newlines = 3
-	tabLines := 3
-	// Fields in current tab
-	var fieldsCount int
-	if m.currentTab == 0 {
-		fieldsCount = 6 // 6 fields in general tab
-	} else {
-		fieldsCount = 3 // 3 fields in advanced tab
-	}
-	// Each field: reduced from 4 to 3 lines per field
-	fieldsLines := fieldsCount * 3
-	if m.currentTab == 0 && m.host != nil {
-		fieldsLines += len(m.host.ExtraIdentities) // read-only extra keys under Identity File
-	}
-	// Help text: 3 lines
-	helpLines := 3
-	// Error message space when needed: 2 lines
-	errorLines := 0 // Only count when there's actually an error
-	if m.err != "" {
-		errorLines = 2
-	}
-
-	return titleLines + configLines + hostSectionLines + hostLines + propertiesSectionLines + tabLines + fieldsLines + helpLines + errorLines + 1 // +1 minimal safety margin
-}
-
-// isHeightSufficient checks if the current terminal height is sufficient
-func (m *editFormModel) isHeightSufficient() bool {
-	return m.height >= m.getMinimumHeight()
-}
-
-// renderHeightWarning renders a warning message when height is insufficient
-func (m *editFormModel) renderHeightWarning() string {
-	required := m.getMinimumHeight()
-	current := m.height
-
-	warning := m.styles.ErrorText.Render("⚠️  Terminal height is too small!")
-	details := m.styles.FormField.Render(fmt.Sprintf("Current: %d lines, Required: %d lines", current, required))
-	instruction := m.styles.FormHelp.Render("Please resize your terminal window and try again.")
-	instruction2 := m.styles.FormHelp.Render("Press Ctrl+C to cancel or resize terminal window.")
-
-	return warning + "\n\n" + details + "\n\n" + instruction + "\n" + instruction2
-}
-
 func (m *editFormModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	var cmds []tea.Cmd
 
@@ -489,77 +435,155 @@ func (m *editFormModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m *editFormModel) View() string {
-	// Check if terminal height is sufficient
-	if !m.isHeightSufficient() {
-		return m.renderHeightWarning()
+	width := m.width
+	height := m.height
+	if width <= 0 {
+		width = 80
+	}
+	if height <= 0 {
+		height = 24
 	}
 
-	var b strings.Builder
-
-	if m.err != "" {
-		b.WriteString(m.styles.Error.Render("Error: " + m.err))
-		b.WriteString("\n\n")
+	labelWidth := min(16, max(14, width/4))
+	inputWidth := max(8, width-labelWidth-6)
+	for i := range m.hostInputs {
+		m.hostInputs[i].Width = inputWidth
+	}
+	for i := range m.inputs {
+		m.inputs[i].Width = inputWidth
 	}
 
-	b.WriteString(m.styles.Header.Render("Edit SSH Host"))
-	b.WriteString("\n\n")
-
-	if m.host != nil && m.host.SourceFile != "" {
-		labelStyle := m.styles.FormField
-		pathStyle := m.styles.FormField
-		configInfo := labelStyle.Render("Config file: ") + pathStyle.Render(formatConfigFile(m.host.SourceFile))
-		b.WriteString(configInfo)
+	configLabel := m.actualConfigFile
+	if configLabel == "" {
+		configLabel = m.configFile
 	}
-
-	b.WriteString("\n\n")
-
-	// Host Names Section
-	b.WriteString(m.styles.FormTitle.Render("Host Names"))
-	b.WriteString("\n\n")
-
-	for i, hostInput := range m.hostInputs {
-		hostStyle := m.styles.FormField
-		if m.focusArea == focusAreaHosts && m.focused == i {
-			hostStyle = m.styles.FocusedLabel
-		}
-		b.WriteString(hostStyle.Render(fmt.Sprintf("Host Name %d *", i+1)))
-		b.WriteString("\n")
-		b.WriteString(hostInput.View())
-		b.WriteString("\n\n")
-	}
-
-	// Properties Section
-	b.WriteString(m.styles.FormTitle.Render("Common Properties"))
-	b.WriteString("\n\n")
-
-	// Render tabs for properties
-	b.WriteString(m.renderEditTabs())
-	b.WriteString("\n\n")
-
-	// Render current tab content
-	switch m.currentTab {
-	case 0: // General
-		b.WriteString(m.renderEditGeneralTab())
-	case 1: // Advanced
-		b.WriteString(m.renderEditAdvancedTab())
-	}
-
-	if m.err != "" {
-		b.WriteString(m.styles.Error.Render("Error: " + m.err))
-		b.WriteString("\n\n")
-	}
-
-	// Show different help based on number of hosts
-	if len(m.hostInputs) > 1 {
-		b.WriteString(m.styles.FormHelp.Render("Tab/↑↓/Enter: navigate • Ctrl+J/K: switch tabs • Ctrl+A: add host • Ctrl+D: delete host"))
-		b.WriteString("\n")
+	if configLabel == "" {
+		configLabel = "~/.ssh/config"
 	} else {
-		b.WriteString(m.styles.FormHelp.Render("Tab/↑↓/Enter: navigate • Ctrl+J/K: switch tabs • Ctrl+A: add host"))
-		b.WriteString("\n")
+		configLabel = formatConfigFile(configLabel)
 	}
-	b.WriteString(m.styles.FormHelp.Render("Ctrl+S: save • Ctrl+C/Esc: cancel • * Required fields"))
+	top := renderTopBar(m.styles, width, "edit", configLabel)
+	crumbInfo := m.originalName
+	if m.err != "" {
+		crumbInfo = "✖ " + m.err
+	}
+	crumb := renderBreadcrumb(m.styles, width, "Edit host", crumbInfo)
+	tabs := " " + m.renderEditTabs()
 
-	return b.String()
+	propLabels := map[int]string{
+		0: "Hostname/IP *",
+		1: "User",
+		2: "Port",
+		3: "Identity File",
+		4: "Proxy Jump",
+		5: "Proxy Command",
+		6: "SSH Options",
+		7: "Tags",
+		8: "Remote Command",
+		9: "Request TTY",
+	}
+
+	var lines []string
+	focusStart, focusEnd := 0, 0
+	focusRecorded := false
+	markFocus := func(start, end int) {
+		if !focusRecorded {
+			focusStart, focusEnd = start, end
+			focusRecorded = true
+		}
+	}
+
+	// Host names section.
+	lines = append(lines, truncateANSI(" "+m.styles.FocusedLabel.Render("HOST NAMES")+
+		m.styles.HelpText.Render("  ctrl+a add · ctrl+d delete"), width))
+	for i := range m.hostInputs {
+		focused := m.focusArea == focusAreaHosts && m.focused == i
+		label := "Host Name *"
+		if len(m.hostInputs) > 1 {
+			label = fmt.Sprintf("Host Name %d *", i+1)
+		}
+		start := len(lines)
+		lines = append(lines, inlineFormRow(m.styles, width, labelWidth, label, focused, m.hostInputs[i].View()))
+		if focused {
+			markFocus(start, len(lines)-1)
+		}
+	}
+
+	// Properties section.
+	lines = append(lines, " "+m.styles.FocusedLabel.Render("PROPERTIES"))
+	for _, idx := range m.getPropertiesForCurrentTab() {
+		focused := m.focusArea == focusAreaProperties && m.focused == idx
+		start := len(lines)
+		lines = append(lines, inlineFormRow(m.styles, width, labelWidth, propLabels[idx], focused, m.inputs[idx].View()))
+		if idx == 3 && m.host != nil {
+			for _, identity := range m.host.ExtraIdentities {
+				lines = append(lines, m.styles.HelpText.Render(
+					"  "+truncateText("also: "+identity+" (read-only, kept on save)", max(width-3, 8))))
+			}
+		}
+		if idx == 7 && focused {
+			lines = append(lines, m.styles.HelpText.Render(
+				"  "+truncateText(`tip: use "hidden" to hide this host from the list`, max(width-3, 8))))
+		}
+		if focused {
+			markFocus(start, len(lines)-1)
+		}
+	}
+	if !focusRecorded && len(lines) > 0 {
+		focusStart, focusEnd = 0, 0
+	}
+
+	visible := height - 4 // top bar, breadcrumb, tabs, status bar
+	if visible < 1 {
+		visible = 1
+	}
+	start := 0
+	if focusEnd >= visible {
+		start = focusEnd - visible + 1
+	}
+	if start > focusStart {
+		start = focusStart
+	}
+	if start < 0 {
+		start = 0
+	}
+	end := start + visible
+	if end > len(lines) {
+		end = len(lines)
+	}
+
+	statusInfo := ""
+	if m.focusArea == focusAreaHosts {
+		statusInfo = fmt.Sprintf("host %d/%d", m.focused+1, len(m.hostInputs))
+	} else {
+		props := m.getPropertiesForCurrentTab()
+		pos := 1
+		for i, idx := range props {
+			if idx == m.focused {
+				pos = i + 1
+				break
+			}
+		}
+		tabName := "general"
+		if m.currentTab == 1 {
+			tabName = "advanced"
+		}
+		statusInfo = fmt.Sprintf("%s %d/%d", tabName, pos, len(props))
+	}
+
+	footerLeft := strings.Join([]string{
+		keyHint(m.styles, "TAB/↑↓", "navigate"),
+		keyHint(m.styles, "CTRL+J/K", "tabs"),
+		keyHint(m.styles, "CTRL+S", "save"),
+		keyHint(m.styles, "ESC", "cancel"),
+	}, "  ")
+	footer := renderStatusBar(m.styles, width, footerLeft, m.styles.StatusCount.Render(statusInfo))
+
+	parts := []string{top, crumb, tabs}
+	parts = append(parts, lines[start:end]...)
+	content := lipgloss.JoinVertical(lipgloss.Left, parts...)
+	content = pinFooter(content, footer, height)
+	return m.styles.App.Width(width).Height(height).Render(content)
 }
 
 // renderEditTabs renders the tab headers for properties
@@ -575,75 +599,6 @@ func (m *editFormModel) renderEditTabs() string {
 	}
 
 	return generalTab + "  " + advancedTab
-}
-
-// renderEditGeneralTab renders the general tab content for properties
-func (m *editFormModel) renderEditGeneralTab() string {
-	var b strings.Builder
-
-	fields := []struct {
-		index int
-		label string
-	}{
-		{0, "Hostname/IP *"},
-		{1, "User"},
-		{2, "Port"},
-		{3, "Identity File"},
-		{4, "Proxy Jump"},
-		{5, "Proxy Command"},
-		{7, "Tags (comma-separated)"},
-	}
-
-	for _, field := range fields {
-		fieldStyle := m.styles.FormField
-		if m.focusArea == focusAreaProperties && m.focused == field.index {
-			fieldStyle = m.styles.FocusedLabel
-		}
-		b.WriteString(fieldStyle.Render(field.label))
-		b.WriteString("\n")
-		b.WriteString(m.inputs[field.index].View())
-		b.WriteString("\n")
-		if field.index == 3 && m.host != nil {
-			for _, identity := range m.host.ExtraIdentities {
-				b.WriteString(m.styles.FormHelp.Render("  also: " + identity + " (read-only, kept on save)"))
-				b.WriteString("\n")
-			}
-		}
-		if field.index == 7 && m.focusArea == focusAreaProperties && m.focused == 7 {
-			b.WriteString(m.styles.FormHelp.Render(`  tip: use "hidden" to hide this host from the list`))
-			b.WriteString("\n")
-		}
-		b.WriteString("\n")
-	}
-
-	return b.String()
-}
-
-// renderEditAdvancedTab renders the advanced tab content for properties
-func (m *editFormModel) renderEditAdvancedTab() string {
-	var b strings.Builder
-
-	fields := []struct {
-		index int
-		label string
-	}{
-		{6, "SSH Options"},
-		{8, "Remote Command"},
-		{9, "Request TTY"},
-	}
-
-	for _, field := range fields {
-		fieldStyle := m.styles.FormField
-		if m.focusArea == focusAreaProperties && m.focused == field.index {
-			fieldStyle = m.styles.FocusedLabel
-		}
-		b.WriteString(fieldStyle.Render(field.label))
-		b.WriteString("\n")
-		b.WriteString(m.inputs[field.index].View())
-		b.WriteString("\n\n")
-	}
-
-	return b.String()
 }
 
 // Standalone wrapper for edit form

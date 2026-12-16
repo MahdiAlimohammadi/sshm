@@ -7,120 +7,141 @@ import (
 	"github.com/Gu1llaum-3/sshm/internal/history"
 
 	"github.com/charmbracelet/bubbles/table"
+	"github.com/charmbracelet/lipgloss"
 )
 
-// calculateDynamicColumnWidths calculates optimal column widths based on terminal width
-// and content length, ensuring all content fits when possible
+// calculateDynamicColumnWidths calculates column widths in terminal cells.
+// The widths passed to the table component are content widths; each cell also
+// gets two cells of horizontal padding, so the budget subtracts 2 per column.
+// Leftover space is given to the hostname column so the header rule and the
+// selected row span the whole table.
 func (m *Model) calculateDynamicColumnWidths(hosts []config.SSHHost) (int, int, int, int, int) {
-	markerWidth := 4 // "[x] " selection marker
+	const columnCount = 5
+	markerWidth := 4 // "▸[x]"
 
-	if m.width <= 0 {
-		// Fallback to static widths if terminal width is not available
-		return markerWidth, calculateNameColumnWidth(hosts), 25, calculateTagsColumnWidth(hosts), calculateLastLoginColumnWidth(hosts, m.historyManager)
-	}
-
-	// Calculate content lengths
-	maxNameLength := 8       // Minimum for "Name" header + status indicator
-	maxHostnameLength := 8   // Minimum for "Hostname" header
-	maxTagsLength := 8       // Minimum for "Tags" header
-	maxLastLoginLength := 12 // Minimum for "Last Login" header
+	nameWidth := lipgloss.Width("NAME ↓") + 1
+	hostnameWidth := lipgloss.Width("HOSTNAME") + 1
+	tagsWidth := lipgloss.Width("TAGS") + 1
+	lastLoginWidth := lipgloss.Width("LAST LOGIN") + 1
 
 	for _, host := range hosts {
-		// Name column includes status indicator (2 chars) + space (1 char) + name
-		nameLength := 3 + len(host.Name)
-		if nameLength > maxNameLength {
-			maxNameLength = nameLength
+		// Name column includes status indicator (2 cells) + space (1 cell).
+		if w := 3 + lipgloss.Width(host.Name); w > nameWidth {
+			nameWidth = w
 		}
-
-		if len(host.Hostname) > maxHostnameLength {
-			maxHostnameLength = len(host.Hostname)
+		if w := lipgloss.Width(host.Hostname); w > hostnameWidth {
+			hostnameWidth = w
 		}
-
-		// Calculate tags string length
-		var tagsStr string
 		if len(host.Tags) > 0 {
-			var formattedTags []string
-			for _, tag := range host.Tags {
-				formattedTags = append(formattedTags, "#"+tag)
+			formatted := make([]string, len(host.Tags))
+			for i, tag := range host.Tags {
+				formatted[i] = "#" + tag
 			}
-			tagsStr = strings.Join(formattedTags, " ")
+			if w := lipgloss.Width(strings.Join(formatted, " ")); w > tagsWidth {
+				tagsWidth = w
+			}
 		}
-		if len(tagsStr) > maxTagsLength {
-			maxTagsLength = len(tagsStr)
-		}
-
-		// Calculate last login length
 		if m.historyManager != nil {
 			if lastConnect, exists := m.historyManager.GetLastConnectionTime(host.Name); exists {
-				timeStr := formatTimeAgo(lastConnect)
-				if len(timeStr) > maxLastLoginLength {
-					maxLastLoginLength = len(timeStr)
+				if w := lipgloss.Width(formatTimeAgo(lastConnect)); w > lastLoginWidth {
+					lastLoginWidth = w
 				}
 			}
 		}
 	}
 
-	// Add padding to each column
-	maxNameLength += 2
-	maxHostnameLength += 2
-	maxTagsLength += 2
-	maxLastLoginLength += 2
+	minName, minHost, minTags, minLogin := 10, 8, 4, 8
+	nameWidth = max(nameWidth, minName)
+	hostnameWidth = max(hostnameWidth, minHost)
+	tagsWidth = max(tagsWidth, minTags)
+	lastLoginWidth = max(lastLoginWidth, minLogin)
 
-	// Calculate available width (minus borders and separators)
-	// Table has borders (2 chars) + column separators (4 chars between 5 columns)
-	availableWidth := m.width - 6
-
-	totalNeededWidth := markerWidth + maxNameLength + maxHostnameLength + maxTagsLength + maxLastLoginLength
-
-	if totalNeededWidth <= availableWidth {
-		// Everything fits perfectly
-		return markerWidth, maxNameLength, maxHostnameLength, maxTagsLength, maxLastLoginLength
+	if m.width <= 0 {
+		return markerWidth, nameWidth, max(hostnameWidth, 25), tagsWidth, lastLoginWidth
 	}
 
-	// Need to adjust widths - prioritize columns by importance
-	// Priority: Name > Hostname > Last Login > Tags
+	budget := m.width - columnCount*2 // cell padding
+	if budget < markerWidth+4 {
+		budget = markerWidth + 4
+	}
+	avail := budget - markerWidth
 
-	// Calculate minimum widths
-	minNameWidth := 15 // Enough for status + short name
-	minHostnameWidth := 15
-	minLastLoginWidth := 12
-	minTagsWidth := 10
+	desired := nameWidth + hostnameWidth + tagsWidth + lastLoginWidth
+	if desired <= avail {
+		hostnameWidth += avail - desired
+		return markerWidth, nameWidth, hostnameWidth, tagsWidth, lastLoginWidth
+	}
 
-	remainingWidth := availableWidth - markerWidth
+	mins := [4]int{minName, minHost, minTags, minLogin}
+	wants := [4]int{
+		nameWidth - minName,
+		hostnameWidth - minHost,
+		tagsWidth - minTags,
+		lastLoginWidth - minLogin,
+	}
+	totalMin := mins[0] + mins[1] + mins[2] + mins[3]
+	if totalMin >= avail {
+		widths := shrinkColumns(mins, avail)
+		return markerWidth, widths[0], widths[1], widths[2], widths[3]
+	}
 
-	// Allocate minimum widths first
-	nameWidth := minNameWidth
-	hostnameWidth := minHostnameWidth
-	lastLoginWidth := minLastLoginWidth
-	tagsWidth := minTagsWidth
+	leftover := avail - totalMin
+	totalWant := wants[0] + wants[1] + wants[2] + wants[3]
+	if totalWant <= 0 {
+		return markerWidth, mins[0], mins[1] + leftover, mins[2], mins[3]
+	}
 
-	remainingWidth -= (nameWidth + hostnameWidth + lastLoginWidth + tagsWidth)
+	extras := [4]int{}
+	used := 0
+	for i := range extras {
+		extras[i] = wants[i] * leftover / totalWant
+		used += extras[i]
+	}
+	extras[1] += leftover - used // rounding remainder goes to hostname
 
-	// Distribute remaining space proportionally
-	if remainingWidth > 0 {
-		// Calculate how much each column wants beyond minimum
-		nameWant := maxNameLength - minNameWidth
-		hostnameWant := maxHostnameLength - minHostnameWidth
-		lastLoginWant := maxLastLoginLength - minLastLoginWidth
-		tagsWant := maxTagsLength - minTagsWidth
+	return markerWidth,
+		mins[0] + extras[0],
+		mins[1] + extras[1],
+		mins[2] + extras[2],
+		mins[3] + extras[3]
+}
 
-		totalWant := nameWant + hostnameWant + lastLoginWant + tagsWant
-
-		if totalWant > 0 {
-			// Distribute proportionally
-			nameExtra := (nameWant * remainingWidth) / totalWant
-			hostnameExtra := (hostnameWant * remainingWidth) / totalWant
-			lastLoginExtra := (lastLoginWant * remainingWidth) / totalWant
-			tagsExtra := remainingWidth - nameExtra - hostnameExtra - lastLoginExtra
-
-			nameWidth += nameExtra
-			hostnameWidth += hostnameExtra
-			lastLoginWidth += lastLoginExtra
-			tagsWidth += tagsExtra
+// shrinkColumns scales the minimum widths down so that they fit in avail
+// cells, keeping every column at least one cell wide.
+func shrinkColumns(mins [4]int, avail int) [4]int {
+	if avail < 4 {
+		avail = 4
+	}
+	total := mins[0] + mins[1] + mins[2] + mins[3]
+	widths := [4]int{}
+	used := 0
+	for i, w := range mins {
+		scaled := w * avail / total
+		if scaled < 1 {
+			scaled = 1
 		}
+		widths[i] = scaled
+		used += scaled
 	}
-
-	return markerWidth, nameWidth, hostnameWidth, tagsWidth, lastLoginWidth
+	for used > avail {
+		// Take from the widest column that can still shrink.
+		idx := -1
+		for i, w := range widths {
+			if w > 1 && (idx == -1 || w > widths[idx]) {
+				idx = i
+			}
+		}
+		if idx == -1 {
+			break
+		}
+		widths[idx]--
+		used--
+	}
+	for used < avail {
+		widths[1]++ // grow hostname first
+		used++
+	}
+	return widths
 }
 
 // updateTableRows updates the table with filtered hosts
@@ -131,7 +152,15 @@ func (m *Model) updateTableRows() {
 		hostsToShow = m.hosts
 	}
 
-	for _, host := range hostsToShow {
+	cursor := m.table.Cursor()
+	if cursor < 0 {
+		cursor = 0
+	}
+	if cursor >= len(hostsToShow) {
+		cursor = len(hostsToShow) - 1
+	}
+
+	for i, host := range hostsToShow {
 		// Get ping status indicator
 		statusIndicator := m.getPingStatusIndicator(host.Name)
 
@@ -155,7 +184,7 @@ func (m *Model) updateTableRows() {
 		}
 
 		rows = append(rows, table.Row{
-			selectionMarker(m.isHostSelected(host.Name)),
+			rowMarker(m.isHostSelected(host.Name), i == cursor),
 			statusIndicator + " " + host.Name,
 			host.Hostname,
 			// host.User,      // Commented to save space
@@ -166,6 +195,11 @@ func (m *Model) updateTableRows() {
 	}
 
 	m.table.SetRows(rows)
+	if len(rows) == 0 {
+		m.table.SetCursor(-1)
+	} else {
+		m.table.SetCursor(cursor)
+	}
 
 	// Update table height and columns based on current terminal size
 	m.updateTableHeight()
@@ -184,8 +218,15 @@ func (m *Model) updateTableHeight() {
 	// - breadcrumb: 1 line
 	// - filter line: 1 line
 	// - status bar: 1 line
-	// - optional banners/safety: 4 lines
-	reservedHeight := 8
+	// The table component counts its header/border inside its height, so the
+	// rows above plus the footer leave height-4 lines for the table itself.
+	reservedHeight := 4
+	if m.updateInfo != nil && m.updateInfo.Available {
+		reservedHeight++
+	}
+	if m.showingError && m.errorMessage != "" {
+		reservedHeight++
+	}
 	availableHeight := m.height - reservedHeight
 	hostCount := len(m.table.Rows())
 
@@ -254,6 +295,9 @@ func (m *Model) updateTableColumns() {
 	}
 
 	m.table.SetColumns(columns)
+	if m.width > 0 {
+		m.table.SetWidth(m.width)
+	}
 }
 
 // max returns the maximum of two integers
