@@ -6,6 +6,7 @@ import (
 
 	"github.com/Gu1llaum-3/sshm/internal/groups"
 
+	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 )
@@ -19,9 +20,13 @@ type (
 	groupDeleteMsg struct{ name string }
 )
 
-// groupsModel lists saved host groups.
+// groupsModel lists saved host groups. all keeps the complete store while
+// groups holds the rows matching the live filter.
 type groupsModel struct {
+	all           []groups.Group
 	groups        []groups.Group
+	filterInput   textinput.Model
+	filtering     bool
 	cursor        int
 	offset        int
 	styles        Styles
@@ -33,16 +38,70 @@ type groupsModel struct {
 
 // NewGroupsForm creates the groups list.
 func NewGroupsForm(list []groups.Group, styles Styles, width, height int) *groupsModel {
-	return &groupsModel{
-		groups: list,
-		styles: styles,
-		width:  width,
-		height: height,
+	m := &groupsModel{
+		all:         list,
+		groups:      append([]groups.Group(nil), list...),
+		filterInput: newPaneFilterInput("filter groups (regex ok)"),
+		styles:      styles,
+		width:       width,
+		height:      height,
 	}
+	m.clampCursor()
+	return m
 }
 
 func (m *groupsModel) Init() tea.Cmd {
 	return nil
+}
+
+// setGroups replaces the backing list while preserving the cursor and any
+// active filter.
+func (m *groupsModel) setGroups(list []groups.Group) {
+	m.all = list
+	m.applyFilter()
+}
+
+func (m *groupsModel) applyFilter() {
+	query := strings.TrimSpace(m.filterInput.Value())
+	if query == "" {
+		m.groups = append([]groups.Group(nil), m.all...)
+	} else {
+		filtered := make([]groups.Group, 0, len(m.all))
+		for _, group := range m.all {
+			fields := make([]string, 0, 1+len(group.Hosts))
+			fields = append(fields, group.Name)
+			fields = append(fields, group.Hosts...)
+			if matchesAllTerms(query, fields...) {
+				filtered = append(filtered, group)
+			}
+		}
+		m.groups = filtered
+	}
+	m.clampCursor()
+}
+
+func (m *groupsModel) clampCursor() {
+	if len(m.groups) == 0 {
+		m.cursor, m.offset = 0, 0
+		return
+	}
+	if m.cursor >= len(m.groups) {
+		m.cursor = len(m.groups) - 1
+	}
+	if m.cursor < 0 {
+		m.cursor = 0
+	}
+	if m.offset < 0 {
+		m.offset = 0
+	}
+}
+
+func (m *groupsModel) hasFilter() bool {
+	return strings.TrimSpace(m.filterInput.Value()) != ""
+}
+
+func (m *groupsModel) isFiltering() bool {
+	return m.filtering
 }
 
 func (m *groupsModel) Update(msg tea.Msg) (*groupsModel, tea.Cmd) {
@@ -60,9 +119,60 @@ func (m *groupsModel) Update(msg tea.Msg) (*groupsModel, tea.Cmd) {
 			return m, nil
 		}
 
+		if m.filtering {
+			switch msg.String() {
+			case "esc":
+				if m.filterInput.Value() != "" {
+					m.filterInput.SetValue("")
+					m.cursor, m.offset = 0, 0
+					m.applyFilter()
+					return m, nil
+				}
+				m.filtering = false
+				m.filterInput.Blur()
+				return m, nil
+			case "ctrl+c":
+				m.filtering = false
+				m.filterInput.Blur()
+				m.filterInput.SetValue("")
+				m.cursor, m.offset = 0, 0
+				m.applyFilter()
+				return m, nil
+			case "tab":
+				m.filtering = false
+				m.filterInput.Blur()
+				return m, nil
+			case "enter":
+				if len(m.groups) == 0 {
+					return m, nil
+				}
+				group := m.groups[m.cursor]
+				return m, func() tea.Msg { return groupOpenMsg{group: group} }
+			case "up", "ctrl+p":
+				m.moveCursor(-1)
+				return m, nil
+			case "down", "ctrl+n":
+				m.moveCursor(1)
+				return m, nil
+			}
+
+			oldValue := m.filterInput.Value()
+			var cmd tea.Cmd
+			m.filterInput, cmd = m.filterInput.Update(msg)
+			if m.filterInput.Value() != oldValue {
+				m.cursor, m.offset = 0, 0
+				m.applyFilter()
+			}
+			return m, cmd
+		}
+
 		switch msg.String() {
 		case "esc", "ctrl+c", "g":
 			return m, func() tea.Msg { return groupsCloseMsg{} }
+		case "/", "ctrl+f":
+			m.filtering = true
+			m.filterInput.Focus()
+			return m, textinput.Blink
 		case "up", "k", "ctrl+p":
 			m.moveCursor(-1)
 		case "down", "j", "ctrl+n":
@@ -113,24 +223,40 @@ func (m groupsModel) renderPanel(width, height int) []string {
 	if height <= 0 {
 		height = 24
 	}
+
+	lines := []string{renderPaneFilterBar(m.styles, width, m.filterInput,
+		m.filtering, "filter groups (regex ok)")}
+	listHeight := height - 1
+	if listHeight < 1 {
+		listHeight = 1
+	}
+
 	if len(m.groups) == 0 {
-		lines := []string{m.styles.HelpText.Render(truncateText("  No groups yet.", width))}
-		lines = append(lines, wrapStyled(m.styles.HelpText, width, "  ",
-			"Mark hosts in the host list and press G to create one.")...)
+		if listHeight >= 2 {
+			lines = append(lines, "")
+		}
+		if len(m.all) == 0 {
+			lines = append(lines, m.styles.HelpText.Render(truncateText("  No groups yet.", width)))
+			lines = append(lines, wrapStyled(m.styles.HelpText, width, "  ",
+				"Mark hosts in the host list and press G to create one.")...)
+		} else {
+			lines = append(lines, m.styles.HelpText.Render(truncateText("  No groups match the filter.", width)))
+			lines = append(lines, wrapStyled(m.styles.HelpText, width, "  ",
+				"Press / to edit the filter or Esc to clear it.")...)
+		}
 		return lines
 	}
 
 	nameWidth := min(26, max(10, width/2))
-	showHeader := height >= 3
-	maxRows := height / 2
-	lines := []string{}
+	showHeader := listHeight >= 3
+	maxRows := listHeight / 2
 	if showHeader {
 		header := fmt.Sprintf(" %-*s %-9s %s", nameWidth, "NAME", "HOSTS", "UPDATED")
 		lines = append(lines,
 			m.styles.HelpText.Render(truncateText(header, width)),
 			m.styles.HelpText.Render(strings.Repeat("─", width)),
 		)
-		maxRows = (height - 2) / 2
+		maxRows = (listHeight - 2) / 2
 	}
 	if maxRows < 1 {
 		maxRows = 1
@@ -179,7 +305,12 @@ func (m *groupsModel) View() string {
 		height = 24
 	}
 
-	info := plural(len(m.groups), "group")
+	total := len(m.all)
+	shown := len(m.groups)
+	info := plural(total, "group")
+	if m.hasFilter() && shown != total {
+		info = fmt.Sprintf("%d/%d groups", shown, total)
+	}
 	if m.message != "" {
 		info += "  ·  " + m.message
 	}
@@ -188,9 +319,16 @@ func (m *groupsModel) View() string {
 
 	var body []string
 	if len(m.groups) == 0 {
-		body = append(body, "", m.styles.HelpText.Render("  No groups yet."))
-		body = append(body, wrapStyled(m.styles.HelpText, width, "  ",
-			"Mark hosts in the host list and press G to create one.")...)
+		body = append(body, "")
+		if len(m.all) == 0 {
+			body = append(body, m.styles.HelpText.Render("  No groups yet."))
+			body = append(body, wrapStyled(m.styles.HelpText, width, "  ",
+				"Mark hosts in the host list and press G to create one.")...)
+		} else {
+			body = append(body, m.styles.HelpText.Render("  No groups match the filter."))
+			body = append(body, wrapStyled(m.styles.HelpText, width, "  ",
+				"Press / to edit the filter or Esc to clear it.")...)
+		}
 	} else {
 		maxRows := (height - 8) / 2
 		if maxRows < 1 {
@@ -216,10 +354,7 @@ func (m *groupsModel) View() string {
 			if i == m.cursor {
 				cursor = "▸ "
 			}
-			hostsLabel := fmt.Sprintf("%d hosts", len(group.Hosts))
-			if len(group.Hosts) == 1 {
-				hostsLabel = "1 host"
-			}
+			hostsLabel := plural(len(group.Hosts), "host")
 			when := ""
 			if !group.Updated.IsZero() {
 				when = formatTimeAgo(group.Updated)
@@ -240,9 +375,16 @@ func (m *groupsModel) View() string {
 	var footerLeft string
 	if m.confirmDelete != "" {
 		footerLeft = m.styles.ErrorText.Render(fmt.Sprintf("Delete group %q? y/N", m.confirmDelete))
+	} else if m.filtering {
+		footerLeft = strings.Join([]string{
+			keyHint(m.styles, "ENTER", "tmux"),
+			keyHint(m.styles, "TAB", "done"),
+			keyHint(m.styles, "ESC", "clear"),
+		}, "  ")
 	} else {
 		footerLeft = strings.Join([]string{
 			keyHint(m.styles, "ENTER", "tmux"),
+			keyHint(m.styles, "/", "filter"),
 			keyHint(m.styles, "e", "edit"),
 			keyHint(m.styles, "a", "new"),
 			keyHint(m.styles, "d", "del"),
@@ -250,7 +392,7 @@ func (m *groupsModel) View() string {
 		}, "  ")
 	}
 	footer := renderStatusBar(m.styles, width, footerLeft,
-		m.styles.StatusCount.Render(plural(len(m.groups), "group")))
+		m.styles.StatusCount.Render(plural(shown, "group")))
 
 	content := lipgloss.JoinVertical(lipgloss.Left,
 		top,

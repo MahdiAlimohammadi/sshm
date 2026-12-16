@@ -127,3 +127,23 @@ func (m Model) filterHostsByWord(word string) []config.SSHHost {
 
 	return m.sortHosts(filtered)
 }
+
+// matchesAllTerms reports whether every space-separated term matches at least
+// one of the fields, using the same regex-with-literal-fallback rules as host
+// search.
+func matchesAllTerms(query string, fields ...string) bool {
+	for _, raw := range strings.Fields(query) {
+		term := newSearchTerm(raw)
+		matched := false
+		for _, field := range fields {
+			if term.matches(field) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return false
+		}
+	}
+	return true
+}

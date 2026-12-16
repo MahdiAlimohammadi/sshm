@@ -4,6 +4,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/charmbracelet/bubbles/textinput"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 )
@@ -243,4 +244,42 @@ func plural(n int, noun string) string {
 		return "1 " + noun
 	}
 	return strconv.Itoa(n) + " " + noun + "s"
+}
+
+// newPaneFilterInput builds the empty filter input shared by the dashboard
+// panes. The filter bar draws its own prompt.
+func newPaneFilterInput(placeholder string) textinput.Model {
+	ti := textinput.New()
+	ti.Prompt = ""
+	ti.Placeholder = placeholder
+	ti.CharLimit = 120
+	ti.Width = 40
+	return ti
+}
+
+// renderPaneFilterBar draws a one-line filter bar inside a dashboard pane.
+// The input is copied and sized to the pane so the sidebar never pushes the
+// line past the terminal edge.
+func renderPaneFilterBar(styles Styles, width int, input textinput.Model, focused bool, placeholder string) string {
+	prompt := "/ "
+	style := styles.SearchUnfocused
+	if focused {
+		prompt = "> "
+		style = styles.SearchFocused
+	}
+	inner := max(width-2, 1)
+	if !focused && input.Value() == "" {
+		return renderBar(style, width, truncateText(prompt+placeholder, inner), "")
+	}
+
+	// textinput renders one extra cell for the cursor.
+	input.Width = max(inner-lipgloss.Width(prompt)-1, 1)
+	input.PlaceholderStyle = lipgloss.NewStyle().
+		Foreground(lipgloss.Color(K9sMuted)).
+		Background(lipgloss.Color(K9sPanel))
+	input.TextStyle = lipgloss.NewStyle().
+		Foreground(lipgloss.Color(K9sText)).
+		Background(lipgloss.Color(K9sPanel))
+	content := prompt + input.View()
+	return renderBar(style, width, truncateANSI(content, inner), "")
 }

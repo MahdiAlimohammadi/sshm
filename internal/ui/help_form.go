@@ -38,7 +38,7 @@ var helpSections = []helpSection{
 			{"Enter", "connect to the selected host"},
 			{"↑/↓", "move selection (Ctrl+P/N in search)"},
 			{"i", "show host information"},
-			{"/", "filter hosts (regex, space-separated)"},
+			{"/", "filter the current list (regex, space-separated)"},
 			{"Tab", "switch between filter and table"},
 			{"Space", "mark host for a tmux session"},
 			{"t", "open marked hosts in tmux"},

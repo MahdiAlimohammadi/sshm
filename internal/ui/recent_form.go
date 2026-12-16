@@ -6,55 +6,164 @@ import (
 
 	"github.com/Gu1llaum-3/sshm/internal/tmux"
 
+	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 )
 
 // recentFormModel lists the remembered multi-host tmux sessions so one can be
-// reopened with a single key.
+// reopened with a single key. all keeps the complete store while sessions
+// holds the rows matching the live filter.
 type recentFormModel struct {
-	sessions []tmux.RecentSession
-	cursor   int
-	offset   int
-	styles   Styles
-	width    int
-	height   int
+	all         []tmux.RecentSession
+	sessions    []tmux.RecentSession
+	filterInput textinput.Model
+	filtering   bool
+	cursor      int
+	offset      int
+	styles      Styles
+	width       int
+	height      int
 }
 
 // NewRecentForm creates the recent tmux sessions picker.
 func NewRecentForm(sessions []tmux.RecentSession, styles Styles, width, height int) *recentFormModel {
-	return &recentFormModel{
-		sessions: sessions,
-		styles:   styles,
-		width:    width,
-		height:   height,
+	m := &recentFormModel{
+		all:         sessions,
+		sessions:    append([]tmux.RecentSession(nil), sessions...),
+		filterInput: newPaneFilterInput("filter recent sessions (regex ok)"),
+		styles:      styles,
+		width:       width,
+		height:      height,
 	}
+	m.clampCursor()
+	return m
 }
 
 func (m *recentFormModel) Init() tea.Cmd {
 	return nil
 }
 
+// setSessions replaces the backing list while preserving the cursor and any
+// active filter.
+func (m *recentFormModel) setSessions(list []tmux.RecentSession) {
+	m.all = list
+	m.applyFilter()
+}
+
+func (m *recentFormModel) applyFilter() {
+	query := strings.TrimSpace(m.filterInput.Value())
+	if query == "" {
+		m.sessions = append([]tmux.RecentSession(nil), m.all...)
+	} else {
+		filtered := make([]tmux.RecentSession, 0, len(m.all))
+		for _, session := range m.all {
+			fields := make([]string, 0, 2+len(session.Hosts))
+			fields = append(fields, session.Name, layoutDisplayName(session.Layout))
+			fields = append(fields, session.Hosts...)
+			if matchesAllTerms(query, fields...) {
+				filtered = append(filtered, session)
+			}
+		}
+		m.sessions = filtered
+	}
+	m.clampCursor()
+}
+
+func (m *recentFormModel) clampCursor() {
+	if len(m.sessions) == 0 {
+		m.cursor, m.offset = 0, 0
+		return
+	}
+	if m.cursor >= len(m.sessions) {
+		m.cursor = len(m.sessions) - 1
+	}
+	if m.cursor < 0 {
+		m.cursor = 0
+	}
+	if m.offset < 0 {
+		m.offset = 0
+	}
+}
+
+func (m *recentFormModel) hasFilter() bool {
+	return strings.TrimSpace(m.filterInput.Value()) != ""
+}
+
+func (m *recentFormModel) isFiltering() bool {
+	return m.filtering
+}
+
 func (m *recentFormModel) Update(msg tea.Msg) (*recentFormModel, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.KeyMsg:
+		if m.filtering {
+			switch msg.String() {
+			case "esc":
+				if m.filterInput.Value() != "" {
+					m.filterInput.SetValue("")
+					m.cursor, m.offset = 0, 0
+					m.applyFilter()
+					return m, nil
+				}
+				m.filtering = false
+				m.filterInput.Blur()
+				return m, nil
+			case "ctrl+c":
+				m.filtering = false
+				m.filterInput.Blur()
+				m.filterInput.SetValue("")
+				m.cursor, m.offset = 0, 0
+				m.applyFilter()
+				return m, nil
+			case "tab":
+				m.filtering = false
+				m.filterInput.Blur()
+				return m, nil
+			case "enter":
+				if len(m.sessions) == 0 {
+					return m, nil
+				}
+				entry := m.sessions[m.cursor]
+				if len(entry.Hosts) == 0 {
+					return m, nil
+				}
+				return m, func() tea.Msg {
+					return tmuxSubmitMsg{
+						hosts:       append([]string(nil), entry.Hosts...),
+						layout:      entry.Layout,
+						sessionName: entry.Name,
+					}
+				}
+			case "up", "ctrl+p":
+				m.moveCursor(-1)
+				return m, nil
+			case "down", "ctrl+n":
+				m.moveCursor(1)
+				return m, nil
+			}
+
+			oldValue := m.filterInput.Value()
+			var cmd tea.Cmd
+			m.filterInput, cmd = m.filterInput.Update(msg)
+			if m.filterInput.Value() != oldValue {
+				m.cursor, m.offset = 0, 0
+				m.applyFilter()
+			}
+			return m, cmd
+		}
+
 		switch msg.String() {
 		case "esc", "ctrl+c":
 			return m, func() tea.Msg { return tmuxCancelMsg{} }
+		case "/", "ctrl+f":
+			m.filtering = true
+			m.filterInput.Focus()
+			return m, textinput.Blink
 		case "up", "k", "ctrl+p":
-			if len(m.sessions) > 0 {
-				m.cursor--
-				if m.cursor < 0 {
-					m.cursor = len(m.sessions) - 1
-				}
-			}
+			m.moveCursor(-1)
 		case "down", "j", "ctrl+n":
-			if len(m.sessions) > 0 {
-				m.cursor++
-				if m.cursor >= len(m.sessions) {
-					m.cursor = 0
-				}
-			}
+			m.moveCursor(1)
 		case "enter":
 			if len(m.sessions) == 0 {
 				return m, nil
@@ -75,6 +184,19 @@ func (m *recentFormModel) Update(msg tea.Msg) (*recentFormModel, tea.Cmd) {
 	return m, nil
 }
 
+func (m *recentFormModel) moveCursor(delta int) {
+	if len(m.sessions) == 0 {
+		return
+	}
+	m.cursor += delta
+	if m.cursor < 0 {
+		m.cursor = len(m.sessions) - 1
+	}
+	if m.cursor >= len(m.sessions) {
+		m.cursor = 0
+	}
+}
+
 // renderPanel draws the remembered sessions as a dashboard pane.
 func (m recentFormModel) renderPanel(width, height int) []string {
 	if width <= 0 {
@@ -83,18 +205,34 @@ func (m recentFormModel) renderPanel(width, height int) []string {
 	if height <= 0 {
 		height = 24
 	}
+
+	lines := []string{renderPaneFilterBar(m.styles, width, m.filterInput,
+		m.filtering, "filter recent sessions (regex ok)")}
+	listHeight := height - 1
+	if listHeight < 1 {
+		listHeight = 1
+	}
+
 	if len(m.sessions) == 0 {
-		lines := []string{m.styles.HelpText.Render(truncateText("  No recent tmux sessions yet.", width))}
-		lines = append(lines, wrapStyled(m.styles.HelpText, width, "  ",
-			"Mark hosts and press t (or Ctrl+T) to create one.")...)
+		if listHeight >= 2 {
+			lines = append(lines, "")
+		}
+		if len(m.all) == 0 {
+			lines = append(lines, m.styles.HelpText.Render(truncateText("  No recent tmux sessions yet.", width)))
+			lines = append(lines, wrapStyled(m.styles.HelpText, width, "  ",
+				"Mark hosts and press t (or Ctrl+T) to create one.")...)
+		} else {
+			lines = append(lines, m.styles.HelpText.Render(truncateText("  No sessions match the filter.", width)))
+			lines = append(lines, wrapStyled(m.styles.HelpText, width, "  ",
+				"Press / to edit the filter or Esc to clear it.")...)
+		}
 		return lines
 	}
 
 	nameWidth := min(24, max(10, width/3))
 	layoutWidth := min(16, max(8, width/4))
-	showHeader := height >= 3
-	maxRows := height / 2
-	lines := []string{}
+	showHeader := listHeight >= 3
+	maxRows := listHeight / 2
 	if showHeader {
 		header := fmt.Sprintf(" %-*s %-*s %-7s %s", nameWidth, "SESSION",
 			layoutWidth, "LAYOUT", "HOSTS", "WHEN")
@@ -102,7 +240,7 @@ func (m recentFormModel) renderPanel(width, height int) []string {
 			m.styles.HelpText.Render(truncateText(header, width)),
 			m.styles.HelpText.Render(strings.Repeat("─", width)),
 		)
-		maxRows = (height - 2) / 2
+		maxRows = (listHeight - 2) / 2
 	}
 	if maxRows < 1 {
 		maxRows = 1
@@ -153,15 +291,27 @@ func (m *recentFormModel) View() string {
 		height = 24
 	}
 
+	total := len(m.all)
+	shown := len(m.sessions)
+	info := plural(total, "session") + " saved"
+	if m.hasFilter() && shown != total {
+		info = fmt.Sprintf("%d/%d sessions", shown, total)
+	}
 	top := renderTopBar(m.styles, width, "recent", "")
-	crumb := renderBreadcrumb(m.styles, width, "Recent tmux sessions",
-		plural(len(m.sessions), "session")+" saved")
+	crumb := renderBreadcrumb(m.styles, width, "Recent tmux sessions", info)
 
 	var lines []string
 	if len(m.sessions) == 0 {
-		lines = append(lines, "", m.styles.HelpText.Render("  No recent tmux sessions yet."))
-		lines = append(lines, wrapStyled(m.styles.HelpText, width, "  ",
-			"Mark hosts and press t (or Ctrl+T) to create one.")...)
+		lines = append(lines, "")
+		if len(m.all) == 0 {
+			lines = append(lines, m.styles.HelpText.Render("  No recent tmux sessions yet."))
+			lines = append(lines, wrapStyled(m.styles.HelpText, width, "  ",
+				"Mark hosts and press t (or Ctrl+T) to create one.")...)
+		} else {
+			lines = append(lines, m.styles.HelpText.Render("  No sessions match the filter."))
+			lines = append(lines, wrapStyled(m.styles.HelpText, width, "  ",
+				"Press / to edit the filter or Esc to clear it.")...)
+		}
 	} else {
 		maxRows := (height - 5) / 2
 		if maxRows < 1 {
@@ -209,12 +359,22 @@ func (m *recentFormModel) View() string {
 		}
 	}
 
-	footerLeft := strings.Join([]string{
-		keyHint(m.styles, "ENTER", "reopen"),
-		keyHint(m.styles, "ESC", "back"),
-	}, "  ")
+	var footerLeft string
+	if m.filtering {
+		footerLeft = strings.Join([]string{
+			keyHint(m.styles, "ENTER", "reopen"),
+			keyHint(m.styles, "TAB", "done"),
+			keyHint(m.styles, "ESC", "clear"),
+		}, "  ")
+	} else {
+		footerLeft = strings.Join([]string{
+			keyHint(m.styles, "ENTER", "reopen"),
+			keyHint(m.styles, "/", "filter"),
+			keyHint(m.styles, "ESC", "back"),
+		}, "  ")
+	}
 	footer := renderStatusBar(m.styles, width, footerLeft,
-		m.styles.StatusCount.Render(plural(len(m.sessions), "session")))
+		m.styles.StatusCount.Render(plural(shown, "session")))
 
 	content := lipgloss.JoinVertical(lipgloss.Left,
 		top,

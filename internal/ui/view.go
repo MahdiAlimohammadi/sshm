@@ -123,27 +123,39 @@ func (m Model) renderListView() string {
 func (m Model) dashboardBreadcrumb() (string, string) {
 	switch m.viewMode {
 	case ViewGroups:
-		count := 0
-		message := ""
+		total, shown, filtering, message := 0, 0, false, ""
 		if m.groupsForm != nil {
-			count = len(m.groupsForm.groups)
+			total = len(m.groupsForm.all)
+			shown = len(m.groupsForm.groups)
+			filtering = m.groupsForm.hasFilter()
 			message = m.groupsForm.message
 		} else if m.groupStore != nil {
-			count = len(m.groupStore.List())
+			total = len(m.groupStore.List())
+			shown = total
 		}
-		info := plural(count, "group")
+		info := plural(total, "group")
+		if filtering && shown != total {
+			info = fmt.Sprintf("%d/%d groups", shown, total)
+		}
 		if message != "" {
 			info += " · " + message
 		}
 		return "Groups", info
 	case ViewRecent:
-		count := 0
+		total, shown, filtering := 0, 0, false
 		if m.recentForm != nil {
-			count = len(m.recentForm.sessions)
+			total = len(m.recentForm.all)
+			shown = len(m.recentForm.sessions)
+			filtering = m.recentForm.hasFilter()
 		} else if m.recentStore != nil {
-			count = len(m.recentStore.List())
+			total = len(m.recentStore.List())
+			shown = total
 		}
-		return "Recent tmux sessions", plural(count, "session") + " saved"
+		info := plural(total, "session") + " saved"
+		if filtering && shown != total {
+			info = fmt.Sprintf("%d/%d sessions", shown, total)
+		}
+		return "Recent tmux sessions", info
 	default:
 		hosts := m.filteredHosts
 		if hosts == nil {
@@ -165,19 +177,32 @@ func (m Model) dashboardFooter(width int) string {
 	var left, right string
 	switch m.viewMode {
 	case ViewGroups:
-		count := 0
+		total, shown := 0, 0
 		if m.groupsForm != nil {
-			count = len(m.groupsForm.groups)
+			total = len(m.groupsForm.all)
+			shown = len(m.groupsForm.groups)
 		} else if m.groupStore != nil {
-			count = len(m.groupStore.List())
+			total = len(m.groupStore.List())
+			shown = total
 		}
-		right = m.styles.StatusCount.Render(plural(count, "group"))
+		countLabel := plural(shown, "group")
+		if m.groupsForm != nil && m.groupsForm.hasFilter() && shown != total {
+			countLabel = fmt.Sprintf("%d/%d groups", shown, total)
+		}
+		right = m.styles.StatusCount.Render(countLabel)
 		if m.groupsForm != nil && m.groupsForm.confirmDelete != "" {
 			left = m.styles.ErrorText.Render(fmt.Sprintf("Delete group %q? y/N", m.groupsForm.confirmDelete))
 			right = m.styles.ErrorText.Render("DELETE MODE")
+		} else if m.groupsForm != nil && m.groupsForm.filtering {
+			left = strings.Join([]string{
+				keyHint(m.styles, "ENTER", "tmux"),
+				keyHint(m.styles, "TAB", "done"),
+				keyHint(m.styles, "ESC", "clear"),
+			}, "  ")
 		} else {
 			left = strings.Join([]string{
 				keyHint(m.styles, "ENTER", "tmux"),
+				keyHint(m.styles, "/", "filter"),
 				keyHint(m.styles, "e", "edit"),
 				keyHint(m.styles, "a", "new"),
 				keyHint(m.styles, "d", "del"),
@@ -186,18 +211,33 @@ func (m Model) dashboardFooter(width int) string {
 			}, "  ")
 		}
 	case ViewRecent:
-		count := 0
+		total, shown := 0, 0
 		if m.recentForm != nil {
-			count = len(m.recentForm.sessions)
+			total = len(m.recentForm.all)
+			shown = len(m.recentForm.sessions)
 		} else if m.recentStore != nil {
-			count = len(m.recentStore.List())
+			total = len(m.recentStore.List())
+			shown = total
 		}
-		left = strings.Join([]string{
-			keyHint(m.styles, "ENTER", "reopen"),
-			keyHint(m.styles, "1", "hosts"),
-			keyHint(m.styles, "2", "groups"),
-		}, "  ")
-		right = m.styles.StatusCount.Render(plural(count, "session"))
+		countLabel := plural(shown, "session")
+		if m.recentForm != nil && m.recentForm.hasFilter() && shown != total {
+			countLabel = fmt.Sprintf("%d/%d sessions", shown, total)
+		}
+		if m.recentForm != nil && m.recentForm.filtering {
+			left = strings.Join([]string{
+				keyHint(m.styles, "ENTER", "reopen"),
+				keyHint(m.styles, "TAB", "done"),
+				keyHint(m.styles, "ESC", "clear"),
+			}, "  ")
+		} else {
+			left = strings.Join([]string{
+				keyHint(m.styles, "ENTER", "reopen"),
+				keyHint(m.styles, "/", "filter"),
+				keyHint(m.styles, "1", "hosts"),
+				keyHint(m.styles, "2", "groups"),
+			}, "  ")
+		}
+		right = m.styles.StatusCount.Render(countLabel)
 	default:
 		left = m.listFooterKeys()
 		hosts := m.filteredHosts
@@ -273,7 +313,7 @@ func (m Model) renderGroupsPane(width, height int) []string {
 	if m.groupStore == nil {
 		return []string{m.styles.HelpText.Render("  Groups are not available.")}
 	}
-	form := groupsModel{groups: m.groupStore.List(), styles: m.styles, width: width, height: height}
+	form := NewGroupsForm(m.groupStore.List(), m.styles, width, height)
 	return form.renderPanel(width, height)
 }
 
@@ -284,7 +324,7 @@ func (m Model) renderRecentPane(width, height int) []string {
 	if m.recentStore == nil {
 		return []string{m.styles.HelpText.Render("  Recent tmux sessions are not available.")}
 	}
-	form := recentFormModel{sessions: m.recentStore.List(), styles: m.styles, width: width, height: height}
+	form := NewRecentForm(m.recentStore.List(), m.styles, width, height)
 	return form.renderPanel(width, height)
 }
 
@@ -330,6 +370,7 @@ func (m Model) renderSidebar(width, height int) []string {
 		panel.Render(""),
 		panel.Render(truncateText(" 1/2/3 switch", width)),
 		panel.Render(truncateText(" ←/→ cycle", width)),
+		panel.Render(truncateText(" / filter", width)),
 	)
 
 	if len(lines) > height {
@@ -364,7 +405,7 @@ func (m Model) renderSectionTabs(width int) string {
 			parts = append(parts, m.styles.HelpText.Render(text))
 		}
 	}
-	return padANSI(truncateANSI(" "+strings.Join(parts, "  "), width), width)
+	return padANSI(truncateANSI(" "+strings.Join(parts, " "), width), width)
 }
 
 func (m Model) sectionCounts() (hosts, groups, recent int) {
@@ -372,12 +413,12 @@ func (m Model) sectionCounts() (hosts, groups, recent int) {
 	if m.groupStore != nil {
 		groups = len(m.groupStore.List())
 	} else if m.groupsForm != nil {
-		groups = len(m.groupsForm.groups)
+		groups = len(m.groupsForm.all)
 	}
 	if m.recentStore != nil {
 		recent = len(m.recentStore.List())
 	} else if m.recentForm != nil {
-		recent = len(m.recentForm.sessions)
+		recent = len(m.recentForm.all)
 	}
 	return hosts, groups, recent
 }
@@ -416,31 +457,8 @@ func (m Model) versionLabel() string {
 }
 
 func (m Model) renderFilterBar(width int) string {
-	prompt := "/ "
-	style := m.styles.SearchUnfocused
-	if m.searchMode {
-		prompt = "> "
-		style = m.styles.SearchFocused
-	}
-	inner := max(width-2, 1)
-	if !m.searchMode && m.searchInput.Value() == "" {
-		content := prompt + "filter hosts (regex ok)"
-		return renderBar(style, width, truncateText(content, inner), "")
-	}
-
-	// The dashboard pane is narrower than the terminal when the section rail
-	// is visible, so size the input to the pane rather than the window.
-	input := m.searchInput
-	// textinput renders one extra cell for the cursor.
-	input.Width = max(inner-lipgloss.Width(prompt)-1, 1)
-	input.PlaceholderStyle = lipgloss.NewStyle().
-		Foreground(lipgloss.Color(K9sMuted)).
-		Background(lipgloss.Color(K9sPanel))
-	input.TextStyle = lipgloss.NewStyle().
-		Foreground(lipgloss.Color(K9sText)).
-		Background(lipgloss.Color(K9sPanel))
-	content := prompt + input.View()
-	return renderBar(style, width, truncateANSI(content, inner), "")
+	return renderPaneFilterBar(m.styles, width, m.searchInput, m.searchMode,
+		"filter hosts (regex ok)")
 }
 
 func (m Model) listFooterKeys() string {

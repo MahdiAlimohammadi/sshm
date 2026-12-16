@@ -181,3 +181,124 @@ func TestHostsPillarShowsEveryHost(t *testing.T) {
 		t.Error("active pillar should have the ▸ cursor marker")
 	}
 }
+
+func TestGroupsPillarFiltering(t *testing.T) {
+	m := pillarModel(t)
+	if err := m.groupStore.Save(groups.Group{
+		Name:  "staging",
+		Hosts: []string{"server3"},
+	}); err != nil {
+		t.Fatalf("saving group: %v", err)
+	}
+	m, _ = press(t, m, runeKey('2'))
+	if len(m.groupsForm.groups) != 2 {
+		t.Fatalf("groups = %d, want 2", len(m.groupsForm.groups))
+	}
+
+	// "/" focuses the pane filter; digits while filtering stay in the filter.
+	m, _ = press(t, m, runeKey('/'), runeKey('p'), runeKey('r'), runeKey('o'))
+	if !m.groupsForm.filtering {
+		t.Fatal("groups filter should be focused")
+	}
+	if got := m.groupsForm.filterInput.Value(); got != "pro" {
+		t.Errorf("filter = %q, want pro", got)
+	}
+	if len(m.groupsForm.groups) != 1 || m.groupsForm.groups[0].Name != "prod" {
+		t.Errorf("filtered groups = %v, want [prod]", m.groupsForm.groups)
+	}
+
+	// A digit must not switch pillars while filtering.
+	m, _ = press(t, m, runeKey('3'))
+	if m.viewMode != ViewGroups {
+		t.Fatalf("digit switched pillars while filtering: %v", m.viewMode)
+	}
+	if got := m.groupsForm.filterInput.Value(); got != "pro3" {
+		t.Errorf("filter after digit = %q, want pro3", got)
+	}
+	if len(m.groupsForm.groups) != 0 {
+		t.Errorf("groups for %q = %d, want 0", "pro3", len(m.groupsForm.groups))
+	}
+	if view := m.View(); !strings.Contains(view, "No groups match the filter.") {
+		t.Errorf("empty filter view missing explanation: %q", view)
+	}
+
+	// Esc clears the text while keeping the filter open.
+	m, _ = press(t, m, tea.KeyMsg{Type: tea.KeyEsc})
+	if m.groupsForm.filterInput.Value() != "" || !m.groupsForm.filtering {
+		t.Errorf("first Esc: filter=%q filtering=%v, want empty and still filtering",
+			m.groupsForm.filterInput.Value(), m.groupsForm.filtering)
+	}
+	if len(m.groupsForm.groups) != 2 {
+		t.Errorf("groups after clear = %d, want 2", len(m.groupsForm.groups))
+	}
+
+	// Second Esc leaves the filter.
+	m, _ = press(t, m, tea.KeyMsg{Type: tea.KeyEsc})
+	if m.groupsForm.filtering {
+		t.Error("second Esc should leave the filter")
+	}
+}
+
+func TestRecentPillarFiltering(t *testing.T) {
+	m := pillarModel(t)
+	if err := m.recentStore.Add(tmux.RecentSession{
+		Name:   "staging-db",
+		Hosts:  []string{"server3"},
+		Layout: tmux.LayoutTiled,
+	}); err != nil {
+		t.Fatalf("saving recent session: %v", err)
+	}
+	m, _ = press(t, m, runeKey('3'))
+	if len(m.recentForm.sessions) != 2 {
+		t.Fatalf("sessions = %d, want 2", len(m.recentForm.sessions))
+	}
+
+	m, _ = press(t, m, runeKey('/'), runeKey('t'), runeKey('i'), runeKey('l'), runeKey('e'), runeKey('d'))
+	if !m.recentForm.filtering {
+		t.Fatal("recent filter should be focused")
+	}
+	if len(m.recentForm.sessions) != 1 || m.recentForm.sessions[0].Name != "staging-db" {
+		t.Errorf("filtered sessions = %v, want [staging-db]", m.recentForm.sessions)
+	}
+
+	// Tab keeps the filter applied but returns keyboard focus to the list.
+	m, _ = press(t, m, tea.KeyMsg{Type: tea.KeyTab})
+	if m.recentForm.filtering {
+		t.Error("Tab should leave the filter")
+	}
+	if got := m.recentForm.filterInput.Value(); got != "tiled" {
+		t.Errorf("filter after Tab = %q, want tiled", got)
+	}
+	if len(m.recentForm.sessions) != 1 {
+		t.Errorf("sessions after Tab = %d, want 1", len(m.recentForm.sessions))
+	}
+	if view := m.View(); !strings.Contains(view, "1/2 sessions") {
+		t.Errorf("breadcrumb should show filtered count, got %q", view)
+	}
+}
+
+func TestActiveFilterFitsResponsiveSizes(t *testing.T) {
+	for _, size := range []struct{ width, height int }{{36, 12}, {60, 20}} {
+		w, h := size.width, size.height
+		m := pillarModel(t)
+		m.width, m.height = w, h
+		m.styles = NewStyles(w)
+		m.updateTableColumns()
+		m.updateTableRows()
+		m.viewMode = ViewGroups
+		m.refreshGroups("")
+		m.groupsForm.filtering = true
+		m.groupsForm.filterInput.Focus()
+		m.groupsForm.filterInput.SetValue("prod")
+		m.groupsForm.applyFilter()
+		assertViewFits(t, fmt.Sprintf("groups-filtered-%dx%d", w, h), m.View(), w, h)
+
+		m.viewMode = ViewRecent
+		m.refreshRecent()
+		m.recentForm.filtering = true
+		m.recentForm.filterInput.Focus()
+		m.recentForm.filterInput.SetValue("prod")
+		m.recentForm.applyFilter()
+		assertViewFits(t, fmt.Sprintf("recent-filtered-%dx%d", w, h), m.View(), w, h)
+	}
+}

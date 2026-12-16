@@ -660,10 +660,14 @@ func (m Model) handleSectionNavigation(msg tea.KeyMsg) (tea.Model, tea.Cmd, bool
 			return m, nil, false
 		}
 	case ViewGroups:
-		if m.groupsForm != nil && m.groupsForm.confirmDelete != "" {
+		if m.groupsForm != nil &&
+			(m.groupsForm.confirmDelete != "" || m.groupsForm.isFiltering()) {
 			return m, nil, false
 		}
 	case ViewRecent:
+		if m.recentForm != nil && m.recentForm.isFiltering() {
+			return m, nil, false
+		}
 	default:
 		return m, nil, false
 	}
@@ -740,13 +744,7 @@ func (m *Model) refreshRecent() {
 	if m.recentForm == nil {
 		m.recentForm = NewRecentForm(nil, m.styles, m.width, m.height)
 	}
-	m.recentForm.sessions = m.recentStore.List()
-	if m.recentForm.cursor >= len(m.recentForm.sessions) {
-		m.recentForm.cursor = len(m.recentForm.sessions) - 1
-	}
-	if m.recentForm.cursor < 0 {
-		m.recentForm.cursor = 0
-	}
+	m.recentForm.setSessions(m.recentStore.List())
 }
 
 func (m Model) handleListViewKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
@@ -1230,15 +1228,9 @@ func (m *Model) refreshGroups(message string) {
 	if m.groupsForm == nil {
 		m.groupsForm = NewGroupsForm(nil, m.styles, m.width, m.height)
 	}
-	m.groupsForm.groups = m.groupStore.List()
+	m.groupsForm.setGroups(m.groupStore.List())
 	m.groupsForm.message = message
 	m.groupsForm.confirmDelete = ""
-	if m.groupsForm.cursor >= len(m.groupsForm.groups) {
-		m.groupsForm.cursor = len(m.groupsForm.groups) - 1
-	}
-	if m.groupsForm.cursor < 0 {
-		m.groupsForm.cursor = 0
-	}
 }
 
 // connectToSelectedHost records the selected host in the history and returns
