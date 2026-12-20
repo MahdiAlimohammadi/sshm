@@ -16,15 +16,21 @@ import (
 )
 
 type addFormModel struct {
-	inputs     []textinput.Model
-	focused    int
-	currentTab int // 0 = General, 1 = Advanced
-	err        string
-	styles     Styles
-	success    bool
-	width      int
-	height     int
-	configFile string
+	inputs         []textinput.Model
+	focused        int
+	currentTab     int // 0 = General, 1 = Advanced
+	err            string
+	styles         Styles
+	success        bool
+	width          int
+	height         int
+	configFile     string
+	jumpCandidates []string
+}
+
+// SetJumpCandidates sets available jump host candidates for ProxyJump cycling.
+func (m *addFormModel) SetJumpCandidates(hosts []config.SSHHost) {
+	m.jumpCandidates = jumpCandidateNames(hosts, "")
 }
 
 // NewAddForm creates a new add form model
@@ -65,13 +71,13 @@ func NewAddForm(hostname string, styles Styles, width, height int, configFile st
 	// Hostname input
 	inputs[hostnameInput] = textinput.New()
 	inputs[hostnameInput].Placeholder = "192.168.1.100 or example.com"
-	inputs[hostnameInput].CharLimit = 100
+	inputs[hostnameInput].CharLimit = 253
 	inputs[hostnameInput].Width = 30
 
 	// User input
 	inputs[userInput] = textinput.New()
 	inputs[userInput].Placeholder = defaultUser
-	inputs[userInput].CharLimit = 50
+	inputs[userInput].CharLimit = 100
 	inputs[userInput].Width = 30
 
 	// Port input
@@ -83,37 +89,37 @@ func NewAddForm(hostname string, styles Styles, width, height int, configFile st
 	// Identity input
 	inputs[identityInput] = textinput.New()
 	inputs[identityInput].Placeholder = defaultIdentity
-	inputs[identityInput].CharLimit = 200
+	inputs[identityInput].CharLimit = 500
 	inputs[identityInput].Width = 50
 
 	// ProxyJump input
 	inputs[proxyJumpInput] = textinput.New()
-	inputs[proxyJumpInput].Placeholder = "user@jump-host:port or existing-host-name"
-	inputs[proxyJumpInput].CharLimit = 200
+	inputs[proxyJumpInput].Placeholder = "user@jump-host:port or Ctrl+P/N to pick"
+	inputs[proxyJumpInput].CharLimit = 500
 	inputs[proxyJumpInput].Width = 50
 
 	// ProxyCommand input
 	inputs[proxyCommandInput] = textinput.New()
 	inputs[proxyCommandInput].Placeholder = "ssh -W %h:%p Jumphost"
-	inputs[proxyCommandInput].CharLimit = 200
+	inputs[proxyCommandInput].CharLimit = 1000
 	inputs[proxyCommandInput].Width = 50
 
 	// SSH Options input
 	inputs[optionsInput] = textinput.New()
 	inputs[optionsInput].Placeholder = "-o Compression=yes -o ServerAliveInterval=60"
-	inputs[optionsInput].CharLimit = 500
+	inputs[optionsInput].CharLimit = 1000
 	inputs[optionsInput].Width = 70
 
 	// Tags input
 	inputs[tagsInput] = textinput.New()
-	inputs[tagsInput].Placeholder = "production, web, database"
-	inputs[tagsInput].CharLimit = 200
+	inputs[tagsInput].Placeholder = "production, web, jump"
+	inputs[tagsInput].CharLimit = 500
 	inputs[tagsInput].Width = 50
 
 	// Remote Command input
 	inputs[remoteCommandInput] = textinput.New()
 	inputs[remoteCommandInput].Placeholder = "ls -la, htop, bash"
-	inputs[remoteCommandInput].CharLimit = 300
+	inputs[remoteCommandInput].CharLimit = 1000
 	inputs[remoteCommandInput].Width = 70
 
 	// RequestTTY input
@@ -184,6 +190,23 @@ func (m *addFormModel) Update(msg tea.Msg) (*addFormModel, tea.Cmd) {
 			// Allow submission from any field with Ctrl+S (Save)
 			return m, m.submitForm()
 
+		case "ctrl+b":
+			// Toggle "jump" tag to mark/unmark this host as a jump/bastion server
+			m.inputs[tagsInput].SetValue(toggleTagCSV(m.inputs[tagsInput].Value(), "jump"))
+			return m, nil
+
+		case "ctrl+p":
+			if m.focused == proxyJumpInput && len(m.jumpCandidates) > 0 {
+				m.inputs[proxyJumpInput].SetValue(cycleJumpValue(m.inputs[proxyJumpInput].Value(), m.jumpCandidates, -1))
+				return m, nil
+			}
+
+		case "ctrl+n":
+			if m.focused == proxyJumpInput && len(m.jumpCandidates) > 0 {
+				m.inputs[proxyJumpInput].SetValue(cycleJumpValue(m.inputs[proxyJumpInput].Value(), m.jumpCandidates, 1))
+				return m, nil
+			}
+
 		case "ctrl+j":
 			// Switch to next tab
 			m.currentTab = (m.currentTab + 1) % 2
@@ -200,6 +223,14 @@ func (m *addFormModel) Update(msg tea.Msg) (*addFormModel, tea.Cmd) {
 			return m, m.handleNavigation(msg.String())
 		}
 
+		// Forward key events only to the focused input
+		if m.focused >= 0 && m.focused < len(m.inputs) {
+			var inputCmd tea.Cmd
+			m.inputs[m.focused], inputCmd = m.inputs[m.focused].Update(msg)
+			return m, inputCmd
+		}
+		return m, nil
+
 	case addFormSubmitMsg:
 		if msg.err != nil {
 			m.err = msg.err.Error()
@@ -211,12 +242,12 @@ func (m *addFormModel) Update(msg tea.Msg) (*addFormModel, tea.Cmd) {
 		return m, nil
 	}
 
-	// Update inputs
-	cmd := make([]tea.Cmd, len(m.inputs))
-	for i := range m.inputs {
-		m.inputs[i], cmd[i] = m.inputs[i].Update(msg)
+	// Non-key messages (e.g. cursor blink): update focused input only
+	if m.focused >= 0 && m.focused < len(m.inputs) {
+		var inputCmd tea.Cmd
+		m.inputs[m.focused], inputCmd = m.inputs[m.focused].Update(msg)
+		cmds = append(cmds, inputCmd)
 	}
-	cmds = append(cmds, cmd...)
 
 	return m, tea.Batch(cmds...)
 }
@@ -340,11 +371,21 @@ func (m *addFormModel) View() string {
 	}
 	top := renderTopBar(m.styles, width, "add", configLabel)
 	crumbInfo := "new host"
+	if hasTagCSV(m.inputs[tagsInput].Value(), "jump") || hasTagCSV(m.inputs[tagsInput].Value(), "bastion") {
+		crumbInfo = "★ jump server"
+	}
 	if m.err != "" {
-		crumbInfo = "✖ " + m.err
+		crumbInfo = "✖ error"
 	}
 	crumb := renderBreadcrumb(m.styles, width, "Add host", crumbInfo)
 	tabs := " " + m.renderTabs()
+
+	var errLines []string
+	if m.err != "" {
+		for _, part := range wrapText("✖ "+m.err, max(width-3, 8)) {
+			errLines = append(errLines, m.styles.ErrorText.Render(" "+part))
+		}
+	}
 
 	// Build field rows first so we can scroll the focused field into view on
 	// short terminals.
@@ -361,16 +402,25 @@ func (m *addFormModel) View() string {
 			focusStart = len(fieldLines)
 		}
 		fieldLines = append(fieldLines, row)
+		if focused && idx == proxyJumpInput {
+			tip := `tip: Ctrl+B marks as jump server · or enter user@jump:port`
+			if len(m.jumpCandidates) > 0 {
+				preview := strings.Join(m.jumpCandidates[:min(3, len(m.jumpCandidates))], ", ")
+				tip = fmt.Sprintf("tip: Ctrl+P/N cycle (%s) · type user@host:port", preview)
+			}
+			fieldLines = append(fieldLines, m.styles.HelpText.Render(
+				"  "+truncateText(tip, max(width-3, 8))))
+		}
 		if focused && idx == tagsInput {
 			fieldLines = append(fieldLines, m.styles.HelpText.Render(
-				"  "+truncateText(`tip: use "hidden" to hide this host from the list`, max(width-3, 8))))
+				"  "+truncateText(`tip: "hidden" hides host · "jump" marks jump server (Ctrl+B)`, max(width-3, 8))))
 		}
 		if focused {
 			focusEnd = len(fieldLines) - 1
 		}
 	}
 
-	visible := height - 4 // top bar, breadcrumb, tabs, status bar
+	visible := height - 4 - len(errLines) // top bar, breadcrumb, tabs, errors, status bar
 	if visible < 1 {
 		visible = 1
 	}
@@ -396,6 +446,7 @@ func (m *addFormModel) View() string {
 	footerLeft := strings.Join([]string{
 		keyHint(m.styles, "TAB/↑↓", "navigate"),
 		keyHint(m.styles, "CTRL+J/K", "tabs"),
+		keyHint(m.styles, "CTRL+B", "jump tag"),
 		keyHint(m.styles, "CTRL+S", "save"),
 		keyHint(m.styles, "ESC", "cancel"),
 	}, "  ")
@@ -403,6 +454,7 @@ func (m *addFormModel) View() string {
 	footer := renderStatusBar(m.styles, width, footerLeft, footerRight)
 
 	logoParts := []string{top, crumb, tabs}
+	logoParts = append(logoParts, errLines...)
 	logoParts = append(logoParts, fieldLines[start:end]...)
 	content := lipgloss.JoinVertical(lipgloss.Left, logoParts...)
 	content = pinFooter(content, footer, height)
@@ -469,6 +521,13 @@ func (m standaloneAddForm) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 func RunAddForm(hostname string, configFile string) error {
 	styles := NewStyles(80)
 	addForm := NewAddForm(hostname, styles, 80, 24, configFile)
+	if configFile != "" {
+		if hosts, err := config.ParseSSHConfigFile(configFile); err == nil {
+			addForm.SetJumpCandidates(hosts)
+		}
+	} else if hosts, err := config.ParseSSHConfig(); err == nil {
+		addForm.SetJumpCandidates(hosts)
+	}
 	m := standaloneAddForm{addForm}
 
 	p := tea.NewProgram(m, tea.WithAltScreen())

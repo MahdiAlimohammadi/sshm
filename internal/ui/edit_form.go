@@ -37,8 +37,14 @@ type editFormModel struct {
 	host             *config.SSHHost // Store the original host with SourceFile
 	configFile       string          // Configuration file path passed by user
 	actualConfigFile string          // Actual config file to use (either configFile or host.SourceFile)
+	jumpCandidates   []string
 	width            int
 	height           int
+}
+
+// SetJumpCandidates sets available jump host candidates for ProxyJump cycling.
+func (m *editFormModel) SetJumpCandidates(hosts []config.SSHHost) {
+	m.jumpCandidates = jumpCandidateNames(hosts, m.originalName)
 }
 
 // NewEditForm creates a new edit form model that supports both single and multi-host editing
@@ -97,14 +103,14 @@ func NewEditForm(hostName string, styles Styles, width, height int, configFile s
 	// Hostname input
 	inputs[0] = textinput.New()
 	inputs[0].Placeholder = "192.168.1.100 or example.com"
-	inputs[0].CharLimit = 100
+	inputs[0].CharLimit = 253
 	inputs[0].Width = 30
 	inputs[0].SetValue(host.Hostname)
 
 	// User input
 	inputs[1] = textinput.New()
 	inputs[1].Placeholder = "root"
-	inputs[1].CharLimit = 50
+	inputs[1].CharLimit = 100
 	inputs[1].Width = 30
 	inputs[1].SetValue(host.User)
 
@@ -118,28 +124,28 @@ func NewEditForm(hostName string, styles Styles, width, height int, configFile s
 	// Identity input
 	inputs[3] = textinput.New()
 	inputs[3].Placeholder = "~/.ssh/id_rsa"
-	inputs[3].CharLimit = 200
+	inputs[3].CharLimit = 500
 	inputs[3].Width = 50
 	inputs[3].SetValue(host.Identity)
 
 	// ProxyJump input
 	inputs[4] = textinput.New()
-	inputs[4].Placeholder = "jump-server"
-	inputs[4].CharLimit = 100
+	inputs[4].Placeholder = "jump-server or Ctrl+P/N to pick"
+	inputs[4].CharLimit = 500
 	inputs[4].Width = 30
 	inputs[4].SetValue(host.ProxyJump)
 
 	// ProxyCommand input
 	inputs[5] = textinput.New()
 	inputs[5].Placeholder = "ssh -W %h:%p Jumphost"
-	inputs[5].CharLimit = 200
+	inputs[5].CharLimit = 1000
 	inputs[5].Width = 50
 	inputs[5].SetValue(host.ProxyCommand)
 
 	// Options input
 	inputs[6] = textinput.New()
 	inputs[6].Placeholder = "-o StrictHostKeyChecking=no"
-	inputs[6].CharLimit = 200
+	inputs[6].CharLimit = 1000
 	inputs[6].Width = 50
 	if host.Options != "" {
 		inputs[6].SetValue(config.FormatSSHOptionsForCommand(host.Options))
@@ -147,8 +153,8 @@ func NewEditForm(hostName string, styles Styles, width, height int, configFile s
 
 	// Tags input
 	inputs[7] = textinput.New()
-	inputs[7].Placeholder = "production, web, database"
-	inputs[7].CharLimit = 200
+	inputs[7].Placeholder = "production, web, jump"
+	inputs[7].CharLimit = 500
 	inputs[7].Width = 50
 	if len(host.Tags) > 0 {
 		inputs[7].SetValue(strings.Join(host.Tags, ", "))
@@ -157,7 +163,7 @@ func NewEditForm(hostName string, styles Styles, width, height int, configFile s
 	// Remote Command input
 	inputs[8] = textinput.New()
 	inputs[8].Placeholder = "ls -la, htop, bash"
-	inputs[8].CharLimit = 300
+	inputs[8].CharLimit = 1000
 	inputs[8].Width = 70
 	inputs[8].SetValue(host.RemoteCommand)
 
@@ -363,6 +369,8 @@ func (m *editFormModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
 		m.height = msg.Height
+		m.styles = NewStyles(m.width)
+		return m, nil
 
 	case tea.KeyMsg:
 		switch msg.String() {
@@ -373,6 +381,22 @@ func (m *editFormModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "ctrl+s":
 			// Allow submission from any field with Ctrl+S (Save)
 			return m, m.submitEditForm()
+
+		case "ctrl+b":
+			m.inputs[7].SetValue(toggleTagCSV(m.inputs[7].Value(), "jump"))
+			return m, nil
+
+		case "ctrl+p":
+			if m.focusArea == focusAreaProperties && m.focused == 4 && len(m.jumpCandidates) > 0 {
+				m.inputs[4].SetValue(cycleJumpValue(m.inputs[4].Value(), m.jumpCandidates, -1))
+				return m, nil
+			}
+
+		case "ctrl+n":
+			if m.focusArea == focusAreaProperties && m.focused == 4 && len(m.jumpCandidates) > 0 {
+				m.inputs[4].SetValue(cycleJumpValue(m.inputs[4].Value(), m.jumpCandidates, 1))
+				return m, nil
+			}
 
 		case "ctrl+j":
 			// Switch to next tab
@@ -406,6 +430,18 @@ func (m *editFormModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 
+		if m.focusArea == focusAreaHosts && m.focused >= 0 && m.focused < len(m.hostInputs) {
+			var hostCmd tea.Cmd
+			m.hostInputs[m.focused], hostCmd = m.hostInputs[m.focused].Update(msg)
+			return m, hostCmd
+		}
+		if m.focusArea == focusAreaProperties && m.focused >= 0 && m.focused < len(m.inputs) {
+			var propCmd tea.Cmd
+			m.inputs[m.focused], propCmd = m.inputs[m.focused].Update(msg)
+			return m, propCmd
+		}
+		return m, nil
+
 	case editFormSubmitMsg:
 		if msg.err != nil {
 			m.err = msg.err.Error()
@@ -417,19 +453,16 @@ func (m *editFormModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
-	// Update host inputs
-	hostCmd := make([]tea.Cmd, len(m.hostInputs))
-	for i := range m.hostInputs {
-		m.hostInputs[i], hostCmd[i] = m.hostInputs[i].Update(msg)
+	// Non-key messages (e.g. cursor blink): update focused input only
+	if m.focusArea == focusAreaHosts && m.focused >= 0 && m.focused < len(m.hostInputs) {
+		var hostCmd tea.Cmd
+		m.hostInputs[m.focused], hostCmd = m.hostInputs[m.focused].Update(msg)
+		cmds = append(cmds, hostCmd)
+	} else if m.focusArea == focusAreaProperties && m.focused >= 0 && m.focused < len(m.inputs) {
+		var propCmd tea.Cmd
+		m.inputs[m.focused], propCmd = m.inputs[m.focused].Update(msg)
+		cmds = append(cmds, propCmd)
 	}
-	cmds = append(cmds, hostCmd...)
-
-	// Update property inputs
-	propCmd := make([]tea.Cmd, len(m.inputs))
-	for i := range m.inputs {
-		m.inputs[i], propCmd[i] = m.inputs[i].Update(msg)
-	}
-	cmds = append(cmds, propCmd...)
 
 	return m, tea.Batch(cmds...)
 }
@@ -464,11 +497,21 @@ func (m *editFormModel) View() string {
 	}
 	top := renderTopBar(m.styles, width, "edit", configLabel)
 	crumbInfo := m.originalName
+	if hasTagCSV(m.inputs[7].Value(), "jump") || hasTagCSV(m.inputs[7].Value(), "bastion") {
+		crumbInfo += " · ★ jump"
+	}
 	if m.err != "" {
-		crumbInfo = "✖ " + m.err
+		crumbInfo = "✖ error"
 	}
 	crumb := renderBreadcrumb(m.styles, width, "Edit host", crumbInfo)
 	tabs := " " + m.renderEditTabs()
+
+	var errLines []string
+	if m.err != "" {
+		for _, part := range wrapText("✖ "+m.err, max(width-3, 8)) {
+			errLines = append(errLines, m.styles.ErrorText.Render(" "+part))
+		}
+	}
 
 	propLabels := map[int]string{
 		0: "Hostname/IP *",
@@ -521,9 +564,18 @@ func (m *editFormModel) View() string {
 					"  "+truncateText("also: "+identity+" (read-only, kept on save)", max(width-3, 8))))
 			}
 		}
+		if idx == 4 && focused {
+			tip := `tip: Ctrl+B marks as jump server · or enter user@jump:port`
+			if len(m.jumpCandidates) > 0 {
+				preview := strings.Join(m.jumpCandidates[:min(3, len(m.jumpCandidates))], ", ")
+				tip = fmt.Sprintf("tip: Ctrl+P/N cycle (%s) · type user@host:port", preview)
+			}
+			lines = append(lines, m.styles.HelpText.Render(
+				"  "+truncateText(tip, max(width-3, 8))))
+		}
 		if idx == 7 && focused {
 			lines = append(lines, m.styles.HelpText.Render(
-				"  "+truncateText(`tip: use "hidden" to hide this host from the list`, max(width-3, 8))))
+				"  "+truncateText(`tip: "hidden" hides host · "jump" marks jump server (Ctrl+B)`, max(width-3, 8))))
 		}
 		if focused {
 			markFocus(start, len(lines)-1)
@@ -533,7 +585,7 @@ func (m *editFormModel) View() string {
 		focusStart, focusEnd = 0, 0
 	}
 
-	visible := height - 4 // top bar, breadcrumb, tabs, status bar
+	visible := height - 4 - len(errLines) // top bar, breadcrumb, tabs, errors, status bar
 	if visible < 1 {
 		visible = 1
 	}
@@ -574,12 +626,14 @@ func (m *editFormModel) View() string {
 	footerLeft := strings.Join([]string{
 		keyHint(m.styles, "TAB/↑↓", "navigate"),
 		keyHint(m.styles, "CTRL+J/K", "tabs"),
+		keyHint(m.styles, "CTRL+B", "jump tag"),
 		keyHint(m.styles, "CTRL+S", "save"),
 		keyHint(m.styles, "ESC", "cancel"),
 	}, "  ")
 	footer := renderStatusBar(m.styles, width, footerLeft, m.styles.StatusCount.Render(statusInfo))
 
 	parts := []string{top, crumb, tabs}
+	parts = append(parts, errLines...)
 	parts = append(parts, lines[start:end]...)
 	content := lipgloss.JoinVertical(lipgloss.Left, parts...)
 	content = pinFooter(content, footer, height)
@@ -631,6 +685,13 @@ func RunEditForm(hostName string, configFile string) error {
 	editForm, err := NewEditForm(hostName, styles, 80, 24, configFile)
 	if err != nil {
 		return err
+	}
+	if configFile != "" {
+		if hosts, parseErr := config.ParseSSHConfigFile(configFile); parseErr == nil {
+			editForm.SetJumpCandidates(hosts)
+		}
+	} else if hosts, parseErr := config.ParseSSHConfig(); parseErr == nil {
+		editForm.SetJumpCandidates(hosts)
 	}
 
 	m := standaloneEditForm{editForm}
@@ -718,7 +779,11 @@ func (m *editFormModel) submitEditForm() tea.Cmd {
 			// Single host editing
 			commonHost.Name = hostNames[0]
 			if m.actualConfigFile != "" {
-				err = config.UpdateSSHHostInFile(m.originalName, commonHost, m.actualConfigFile)
+				lineNum := 0
+				if m.host != nil {
+					lineNum = m.host.LineNumber
+				}
+				err = config.UpdateSSHHostInFileWithLine(m.originalName, lineNum, commonHost, m.actualConfigFile)
 			} else {
 				err = config.UpdateSSHHost(m.originalName, commonHost)
 			}

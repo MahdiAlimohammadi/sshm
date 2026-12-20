@@ -36,33 +36,49 @@ func sortHostsByName(hosts []config.SSHHost) []config.SSHHost {
 	return sorted
 }
 
-// filterHosts filters hosts according to the search query (name or tags)
+// filterHosts filters hosts according to the search query (name, hostname, user, proxyjump, or tags).
+// Space-separated terms are ANDed together in a single linear pass.
 func (m Model) filterHosts(query string) []config.SSHHost {
-	subqueries := strings.Split(query, " ")
-	subqueriesLength := len(subqueries)
-	subfilteredHosts := make([][]config.SSHHost, subqueriesLength)
-	for i, subquery := range subqueries {
-		subfilteredHosts[i] = m.filterHostsByWord(subquery)
+	rawTerms := strings.Fields(query)
+	if len(rawTerms) == 0 {
+		return m.sortHosts(m.hosts)
 	}
 
-	// return the intersection of search results
-	result := make([]config.SSHHost, 0)
-	tempMap := map[string]int{}
-	for _, hosts := range subfilteredHosts {
-		for _, host := range hosts {
-			if _, ok := tempMap[host.Name]; !ok {
-				tempMap[host.Name] = 1
-			} else {
-				tempMap[host.Name] = tempMap[host.Name] + 1
-			}
+	terms := make([]searchTerm, len(rawTerms))
+	for i, raw := range rawTerms {
+		terms[i] = newSearchTerm(raw)
+	}
 
-			if tempMap[host.Name] == subqueriesLength {
-				result = append(result, host)
-			}
+	filtered := make([]config.SSHHost, 0, len(m.hosts))
+	for _, host := range m.hosts {
+		if hostMatchesAllTerms(host, terms) {
+			filtered = append(filtered, host)
 		}
 	}
 
-	return result
+	return m.sortHosts(filtered)
+}
+
+func hostMatchesAllTerms(host config.SSHHost, terms []searchTerm) bool {
+	for _, term := range terms {
+		if term.matches(host.Name) ||
+			term.matches(host.Hostname) ||
+			term.matches(host.User) ||
+			term.matches(host.ProxyJump) {
+			continue
+		}
+		tagMatched := false
+		for _, tag := range host.Tags {
+			if term.matches(tag) {
+				tagMatched = true
+				break
+			}
+		}
+		if !tagMatched {
+			return false
+		}
+	}
+	return true
 }
 
 // searchTerm matches one space-separated search term. The term is compiled as
@@ -81,6 +97,9 @@ func newSearchTerm(term string) searchTerm {
 }
 
 func (t searchTerm) matches(value string) bool {
+	if value == "" {
+		return false
+	}
 	if t.pattern != nil {
 		return t.pattern.MatchString(value)
 	}
@@ -89,42 +108,16 @@ func (t searchTerm) matches(value string) bool {
 
 // filterHostsByWord filters hosts according to a single word
 func (m Model) filterHostsByWord(word string) []config.SSHHost {
-	var filtered []config.SSHHost
-
 	if word == "" {
-		filtered = m.hosts
-	} else {
-		term := newSearchTerm(word)
-
-		for _, host := range m.hosts {
-			// Check the host name
-			if term.matches(host.Name) {
-				filtered = append(filtered, host)
-				continue
-			}
-
-			// Check the hostname
-			if term.matches(host.Hostname) {
-				filtered = append(filtered, host)
-				continue
-			}
-
-			// Check the user
-			if term.matches(host.User) {
-				filtered = append(filtered, host)
-				continue
-			}
-
-			// Check the tags
-			for _, tag := range host.Tags {
-				if term.matches(tag) {
-					filtered = append(filtered, host)
-					break
-				}
-			}
+		return m.sortHosts(m.hosts)
+	}
+	term := newSearchTerm(word)
+	filtered := make([]config.SSHHost, 0, len(m.hosts))
+	for _, host := range m.hosts {
+		if hostMatchesAllTerms(host, []searchTerm{term}) {
+			filtered = append(filtered, host)
 		}
 	}
-
 	return m.sortHosts(filtered)
 }
 

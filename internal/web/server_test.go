@@ -2,6 +2,7 @@ package web
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -494,5 +495,71 @@ func TestServerRejectsMalformedJSON(t *testing.T) {
 	status, _ = env.request(t, http.MethodPost, "/api/hosts", nil, map[string]string{"Content-Type": "application/json"})
 	if status != http.StatusBadRequest {
 		t.Errorf("missing body status = %d, want 400", status)
+	}
+}
+
+func TestServerTravelJumpAndGitHubSync(t *testing.T) {
+	remoteContent := "Host synced-1\n    HostName 10.10.0.5\n    User ubuntu\n"
+	fakeGH := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer pat-secret" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		if r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/contents/ssh/config") {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"type":     "file",
+				"encoding": "base64",
+				"sha":      "deadbeef",
+				"content":  base64.StdEncoding.EncodeToString([]byte(remoteContent)),
+			})
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	t.Cleanup(fakeGH.Close)
+
+	env := newTestEnv(t, testSSHConfig)
+	srv, err := NewServer(Options{ConfigFile: env.configPath, SyncAPIBaseURL: fakeGH.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	env.httpServer.Config.Handler = srv.Handler()
+
+	// Save travel jump host in settings
+	status, resp := env.api(t, http.MethodPut, "/api/settings", settingsDTO{
+		CheckForUpdates:    true,
+		FocusSearchOnStart: true,
+		PingOnStart:        true,
+		RecentTmuxSessions: 10,
+		TravelJumpHost:     "web-1",
+		QuitKeys:           []string{"q"},
+	})
+	if status != http.StatusOK || resp.State.Settings.TravelJumpHost != "web-1" {
+		t.Fatalf("settings travel_jump_host = %q, status=%d err=%q", resp.State.Settings.TravelJumpHost, status, resp.Error)
+	}
+
+	// Configure GitHub sync and verify token is masked (never returned raw)
+	status, data := env.request(t, http.MethodPut, "/api/sync/config", map[string]any{
+		"repo":         "alice/ssh-configs",
+		"branch":       "main",
+		"path":         "ssh/config",
+		"local_target": "include",
+		"token":        "pat-secret",
+	}, nil)
+	if status != http.StatusOK {
+		t.Fatalf("PUT /api/sync/config status=%d body=%s", status, data)
+	}
+	if strings.Contains(string(data), "pat-secret") {
+		t.Fatalf("API leaked raw token in state response: %s", data)
+	}
+
+	// Pull via web API
+	status, data = env.request(t, http.MethodPost, "/api/sync/pull", map[string]any{"force": false}, nil)
+	if status != http.StatusOK {
+		t.Fatalf("POST /api/sync/pull status=%d body=%s", status, data)
+	}
+	if !strings.Contains(string(data), "synced-1") {
+		t.Fatalf("expected pulled host synced-1 in state response: %s", data)
 	}
 }

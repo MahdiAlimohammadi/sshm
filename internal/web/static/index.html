@@ -32,6 +32,9 @@
     <button type="button" class="tab" data-tab="settings" id="tab-settings" role="tab" aria-selected="false">
       Settings
     </button>
+    <button type="button" class="tab" data-tab="sync" id="tab-sync" role="tab" aria-selected="false">
+      GitHub Sync
+    </button>
   </nav>
   </div>
 
@@ -91,7 +94,8 @@
               <legend class="section-legend">Advanced</legend>
               <label class="field">
                 <span>ProxyJump</span>
-                <input class="input" id="hostProxyJump" name="proxy_jump" placeholder="bastion" autocomplete="off">
+                <input class="input" id="hostProxyJump" name="proxy_jump" list="jumpHostOptions" placeholder="bastion" autocomplete="off">
+                <datalist id="jumpHostOptions"></datalist>
               </label>
               <label class="field">
                 <span>RequestTTY</span>
@@ -102,6 +106,10 @@
                   <option value="no">no</option>
                   <option value="force">force</option>
                 </select>
+              </label>
+              <label class="toggle span-2">
+                <input type="checkbox" id="hostIsJump">
+                <span><strong>Mark as Jump / Bastion server</strong><small>Adds the <code>jump</code> tag so this host appears first in jump pickers across devices.</small></span>
               </label>
               <label class="field span-2">
                 <span>Extra identity files</span>
@@ -221,10 +229,73 @@
           </label>
         </section>
 
+        <section class="card">
+          <h2>Travel Jump Server</h2>
+          <label class="field">
+            <span>Active travel jump host</span>
+            <input class="input" id="settingTravelJump" list="jumpHostOptions" placeholder="bastion or user@jump:port (blank = direct)" autocomplete="off">
+            <small>When set, SSH connections automatically route via <code>-J</code> (ideal while traveling).</small>
+          </label>
+        </section>
+
         <div class="form-actions settings-actions">
           <button type="submit" class="btn primary" id="settingsSaveBtn">Save settings</button>
           <button type="button" class="btn ghost" id="settingsResetBtn">Reset</button>
         </div>
+      </form>
+    </section>
+
+    <section class="panel" id="panel-sync" data-panel="sync" role="tabpanel">
+      <form id="syncForm" class="settings-grid" novalidate>
+        <div id="syncError" class="form-error hidden" role="alert"></div>
+
+        <section class="card">
+          <h2>GitHub Repository</h2>
+          <label class="field">
+            <span>Repository (owner/repo) <em>*</em></span>
+            <input class="input" id="syncRepo" placeholder="username/ssh-configs" autocomplete="off">
+          </label>
+          <label class="field">
+            <span>Branch</span>
+            <input class="input" id="syncBranch" placeholder="main" autocomplete="off">
+          </label>
+          <label class="field">
+            <span>Remote config path</span>
+            <input class="input" id="syncPath" placeholder="ssh/config" autocomplete="off">
+          </label>
+        </section>
+
+        <section class="card">
+          <h2>Target &amp; Authentication</h2>
+          <label class="field">
+            <span>Local SSH target</span>
+            <select class="input" id="syncTarget">
+              <option value="include">Dedicated Include (~/.ssh/sshm_github.conf)</option>
+              <option value="main">Main SSH config (~/.ssh/config)</option>
+            </select>
+            <small><code>include</code> keeps device-local hosts separate while sharing synced hosts across devices.</small>
+          </label>
+          <label class="toggle">
+            <input type="checkbox" id="syncGroups">
+            <span><strong>Sync host groups</strong><small>Also sync <code>groups.json</code> alongside your SSH config.</small></span>
+          </label>
+          <label class="field">
+            <span>Personal Access Token (PAT)</span>
+            <input class="input" type="password" id="syncToken" placeholder="ghp_... (leave blank to keep existing)" autocomplete="off">
+            <small id="syncTokenInfo">Stored with <code>0600</code> permissions, or set <code>SSHM_GITHUB_TOKEN</code> env var.</small>
+          </label>
+        </section>
+
+        <section class="card">
+          <h2>Sync Status</h2>
+          <p id="syncStatusSummary" class="muted">Save configuration and click Check status, Pull, or Push.</p>
+          <div class="form-actions">
+            <button type="submit" class="btn primary" id="syncSaveBtn">Save sync config</button>
+            <button type="button" class="btn ghost" id="syncCheckBtn">Check status</button>
+            <button type="button" class="btn primary" id="syncPullBtn">Pull</button>
+            <button type="button" class="btn ghost" id="syncPushBtn">Push</button>
+          </div>
+        </section>
       </form>
     </section>
   </main>

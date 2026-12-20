@@ -2,15 +2,24 @@ package ui
 
 import (
 	"fmt"
-	"github.com/Gu1llaum-3/sshm/internal/connectivity"
 	"strings"
 	"time"
+
+	"github.com/Gu1llaum-3/sshm/internal/config"
+	"github.com/Gu1llaum-3/sshm/internal/connectivity"
 )
 
 // formatTimeAgo formats a time into a readable "X time ago" string
 func formatTimeAgo(t time.Time) string {
-	now := time.Now()
+	return formatTimeAgoAt(time.Now(), t)
+}
+
+// formatTimeAgoAt formats t relative to now, allowing batch formatting without repeated clock reads.
+func formatTimeAgoAt(now, t time.Time) string {
 	duration := now.Sub(t)
+	if duration < 0 {
+		duration = 0
+	}
 
 	switch {
 	case duration < time.Minute:
@@ -163,4 +172,94 @@ func (m *Model) removeSelectedHost(name string) {
 		}
 	}
 	m.selectedHosts = kept
+}
+
+// formatTagsInline formats tags with # prefixes.
+func formatTagsInline(tags []string) string {
+	if len(tags) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	for i, tag := range tags {
+		if i > 0 {
+			b.WriteByte(' ')
+		}
+		b.WriteByte('#')
+		b.WriteString(tag)
+	}
+	return b.String()
+}
+
+// formatJumpCell formats the JUMP column text for a host.
+func formatJumpCell(host config.SSHHost, allHosts []config.SSHHost) string {
+	if host.ProxyJump != "" {
+		return "↳ " + host.ProxyJump
+	}
+	if host.ProxyCommand != "" {
+		return "↳ cmd"
+	}
+	if host.IsJumpHost(allHosts) {
+		return "★ jump"
+	}
+	return ""
+}
+
+// toggleTagCSV toggles a tag (case-insensitive) inside a comma-separated tag input string.
+func toggleTagCSV(raw string, target string) string {
+	var kept []string
+	found := false
+	for _, part := range strings.Split(raw, ",") {
+		t := strings.TrimSpace(part)
+		if t == "" {
+			continue
+		}
+		if strings.EqualFold(t, target) {
+			found = true
+			continue
+		}
+		kept = append(kept, t)
+	}
+	if !found {
+		kept = append(kept, target)
+	}
+	return strings.Join(kept, ", ")
+}
+
+// hasTagCSV reports whether a comma-separated tag string contains target.
+func hasTagCSV(raw string, target string) bool {
+	for _, part := range strings.Split(raw, ",") {
+		if strings.EqualFold(strings.TrimSpace(part), target) {
+			return true
+		}
+	}
+	return false
+}
+
+// cycleJumpValue steps through jump host candidates (with "" at index 0 to clear).
+func cycleJumpValue(current string, candidates []string, delta int) string {
+	if len(candidates) == 0 {
+		return current
+	}
+	choices := make([]string, 0, len(candidates)+1)
+	choices = append(choices, "")
+	choices = append(choices, candidates...)
+	idx := 0
+	for i, c := range choices {
+		if strings.EqualFold(c, strings.TrimSpace(current)) {
+			idx = i
+			break
+		}
+	}
+	next := (idx + delta + len(choices)) % len(choices)
+	return choices[next]
+}
+
+// jumpCandidateNames extracts candidate host names from allHosts excluding excludeName.
+func jumpCandidateNames(allHosts []config.SSHHost, excludeName string) []string {
+	candidates := config.JumpHostCandidates(allHosts, excludeName)
+	names := make([]string, len(candidates))
+	for i, h := range candidates {
+		names[i] = h.Name
+	}
+	return names
 }

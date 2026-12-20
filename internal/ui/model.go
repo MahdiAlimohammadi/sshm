@@ -48,6 +48,8 @@ const (
 	ViewRecent
 	ViewGroups
 	ViewGroupForm
+	ViewJump
+	ViewSync
 )
 
 // PortForwardType defines the type of port forwarding
@@ -111,8 +113,17 @@ type Model struct {
 	recentForm       *recentFormModel
 	groupsForm       *groupsModel
 	groupForm        *groupFormModel
+	jumpForm         *jumpFormModel
+	syncForm         *syncFormModel
 	groupFormOrigin  ViewMode
 	tmuxOrigin       ViewMode
+
+	// Travel / Jump & Ping / Layout caches
+	travelJump string
+	pingRunID  int
+	tablePaneW int
+	tablePaneH int
+	hasJumpCol bool
 
 	// Terminal size and styles
 	width  int
@@ -123,6 +134,7 @@ type Model struct {
 	// Error handling
 	errorMessage string
 	showingError bool
+	errorSeq     int
 }
 
 // applyVisibilityFilter returns hosts filtered according to the showHidden flag.

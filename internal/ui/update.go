@@ -16,39 +16,38 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 )
 
-// Messages for SSH ping functionality and version checking
+// Messages for SSH ping functionality, version checking, and error clearing
 type (
 	pingResultMsg   *connectivity.HostPingResult
 	versionCheckMsg *version.UpdateInfo
 	versionErrorMsg error
 	errorMsg        string
+	clearErrorMsg   struct{ seq int }
 	tmuxDoneMsg     struct{ err error }
 )
 
-// startPingAllCmd creates a command to ping all hosts concurrently
-func (m Model) startPingAllCmd() tea.Cmd {
-	if m.pingManager == nil {
+// startPingAllCmd creates a command to ping all hosts with bounded worker-pool concurrency.
+func (m *Model) startPingAllCmd() tea.Cmd {
+	if m.pingManager == nil || len(m.hosts) == 0 {
 		return nil
 	}
+	m.pingRunID++
+	m.pingManager.MarkConnecting(m.hosts)
+	if m.ready {
+		m.updateTableRows()
+	}
 
-	return tea.Batch(
-		// Create individual ping commands for each host
-		func() tea.Cmd {
-			var cmds []tea.Cmd
-			for _, host := range m.hosts {
-				cmds = append(cmds, pingSingleHostCmd(m.pingManager, host))
-			}
-			return tea.Batch(cmds...)
-		}(),
-	)
+	cmds := make([]tea.Cmd, 0, len(m.hosts))
+	for _, host := range m.hosts {
+		cmds = append(cmds, pingSingleHostCmd(m.pingManager, host))
+	}
+	return tea.Batch(cmds...)
 }
-
-// listenForPingResultsCmd is no longer needed since we use individual ping commands
 
 // pingSingleHostCmd creates a command to ping a single host
 func pingSingleHostCmd(pingManager *connectivity.PingManager, host config.SSHHost) tea.Cmd {
 	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 		defer cancel()
 
 		result := pingManager.PingHost(ctx, host)
@@ -169,77 +168,75 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.groupForm.height = m.height
 			m.groupForm.styles = m.styles
 		}
+		if m.jumpForm != nil {
+			m.jumpForm.width = m.width
+			m.jumpForm.height = m.height
+			m.jumpForm.styles = m.styles
+		}
+		if m.syncForm != nil {
+			m.syncForm.width = m.width
+			m.syncForm.height = m.height
+			m.syncForm.styles = m.styles
+		}
 		return m, nil
 
 	case pingResultMsg:
-		// Handle ping result - update table display
 		if msg != nil {
-			// Update the table to reflect the new ping status
-			m.updateTableRows()
+			m.updatePingStatusRow(msg.HostName)
 		}
 		return m, nil
 
 	case versionCheckMsg:
-		// Handle version check result
 		if msg != nil {
 			m.updateInfo = msg
+			if m.ready {
+				m.updateTableHeight()
+			}
 		}
 		return m, nil
 
 	case versionErrorMsg:
-		// Handle version check error (silently - not critical)
-		// We don't want to show error messages for version checks
-		// as it might disrupt the user experience
 		return m, nil
 
 	case errorMsg:
-		// Handle general error messages
 		if string(msg) == "clear" {
 			m.showingError = false
 			m.errorMessage = ""
+			if m.ready {
+				m.updateTableHeight()
+			}
+		}
+		return m, nil
+
+	case clearErrorMsg:
+		if msg.seq == m.errorSeq {
+			m.showingError = false
+			m.errorMessage = ""
+			if m.ready {
+				m.updateTableHeight()
+			}
 		}
 		return m, nil
 
 	case addFormSubmitMsg:
 		if msg.err != nil {
-			// Show error in form
 			if m.addForm != nil {
 				m.addForm.err = msg.err.Error()
 			}
 			return m, nil
-		} else {
-			// Success: refresh hosts and return to list view
-			var hosts []config.SSHHost
-			var err error
-
-			if m.configFile != "" {
-				hosts, err = config.ParseSSHConfigFile(m.configFile)
-			} else {
-				hosts, err = config.ParseSSHConfig()
-			}
-
-			if err != nil {
-				return m, tea.Quit
-			}
-			m.allHosts = hosts
-			m.hosts = m.sortHosts(m.applyVisibilityFilter(hosts))
-
-			// Reapply search filter if there is one active
-			if m.searchInput.Value() != "" {
-				m.filteredHosts = m.filterHosts(m.searchInput.Value())
-			} else {
-				m.filteredHosts = m.hosts
-			}
-
-			m.updateTableRows()
+		}
+		if err := m.reloadHostsFromConfig(); err != nil {
 			m.viewMode = ViewList
 			m.addForm = nil
 			m.table.Focus()
-			return m, nil
+			return m, m.flashError(fmt.Sprintf("Could not reload SSH config: %v", err))
 		}
+		m.viewMode = ViewList
+		m.addForm = nil
+		m.table.Focus()
+		return m, nil
 
 	case addFormCancelMsg:
-		// Cancel: return to list view
 		m.viewMode = ViewList
 		m.addForm = nil
 		m.table.Focus()
@@ -247,97 +244,47 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case editFormSubmitMsg:
 		if msg.err != nil {
-			// Show error in form
 			if m.editForm != nil {
 				m.editForm.err = msg.err.Error()
 			}
 			return m, nil
-		} else {
-			// Success: refresh hosts and return to list view
-			var hosts []config.SSHHost
-			var err error
-
-			if m.configFile != "" {
-				hosts, err = config.ParseSSHConfigFile(m.configFile)
-			} else {
-				hosts, err = config.ParseSSHConfig()
-			}
-
-			if err != nil {
-				return m, tea.Quit
-			}
-			m.allHosts = hosts
-			m.hosts = m.sortHosts(m.applyVisibilityFilter(hosts))
-
-			// Reapply search filter if there is one active
-			if m.searchInput.Value() != "" {
-				m.filteredHosts = m.filterHosts(m.searchInput.Value())
-			} else {
-				m.filteredHosts = m.hosts
-			}
-
-			m.updateTableRows()
+		}
+		if err := m.reloadHostsFromConfig(); err != nil {
 			m.viewMode = ViewList
 			m.editForm = nil
 			m.table.Focus()
-			return m, nil
+			return m, m.flashError(fmt.Sprintf("Could not reload SSH config: %v", err))
 		}
+		m.viewMode = ViewList
+		m.editForm = nil
+		m.table.Focus()
+		return m, nil
 
 	case editFormCancelMsg:
-		// Cancel: return to list view
 		m.viewMode = ViewList
 		m.editForm = nil
 		m.table.Focus()
 		return m, nil
 
 	case moveFormSubmitMsg:
+		m.viewMode = ViewList
+		m.moveForm = nil
+		m.table.Focus()
 		if msg.err != nil {
-			// En cas d'erreur, on pourrait afficher une notification ou retourner à la liste
-			// Pour l'instant, on retourne simplement à la liste
-			m.viewMode = ViewList
-			m.moveForm = nil
-			m.table.Focus()
-			return m, nil
-		} else {
-			// Success: refresh hosts and return to list view
-			var hosts []config.SSHHost
-			var err error
-
-			if m.configFile != "" {
-				hosts, err = config.ParseSSHConfigFile(m.configFile)
-			} else {
-				hosts, err = config.ParseSSHConfig()
-			}
-
-			if err != nil {
-				return m, tea.Quit
-			}
-			m.allHosts = hosts
-			m.hosts = m.sortHosts(m.applyVisibilityFilter(hosts))
-
-			// Reapply search filter if there is one active
-			if m.searchInput.Value() != "" {
-				m.filteredHosts = m.filterHosts(m.searchInput.Value())
-			} else {
-				m.filteredHosts = m.hosts
-			}
-
-			m.updateTableRows()
-			m.viewMode = ViewList
-			m.moveForm = nil
-			m.table.Focus()
-			return m, nil
+			return m, m.flashError(fmt.Sprintf("Move failed: %v", msg.err))
 		}
+		if err := m.reloadHostsFromConfig(); err != nil {
+			return m, m.flashError(fmt.Sprintf("Could not reload SSH config: %v", err))
+		}
+		return m, nil
 
 	case moveFormCancelMsg:
-		// Cancel: return to list view
 		m.viewMode = ViewList
 		m.moveForm = nil
 		m.table.Focus()
 		return m, nil
 
 	case infoFormCancelMsg:
-		// Cancel: return to list view
 		m.viewMode = ViewList
 		m.infoForm = nil
 		m.table.Focus()
@@ -345,29 +292,26 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case fileSelectorMsg:
 		if msg.cancelled {
-			// Cancel: return to list view
 			m.viewMode = ViewList
 			m.fileSelectorForm = nil
 			m.table.Focus()
 			return m, nil
-		} else {
-			// File selected: proceed to add form with selected file
-			m.addForm = NewAddForm("", m.styles, m.width, m.height, msg.selectedFile)
-			m.viewMode = ViewAdd
-			m.fileSelectorForm = nil
-			return m, textinput.Blink
 		}
+		m.addForm = NewAddForm("", m.styles, m.width, m.height, msg.selectedFile)
+		m.addForm.SetJumpCandidates(m.knownHosts())
+		m.viewMode = ViewAdd
+		m.fileSelectorForm = nil
+		return m, textinput.Blink
 
 	case infoFormEditMsg:
-		// Switch from info to edit mode
 		editForm, err := NewEditForm(msg.hostName, m.styles, m.width, m.height, m.configFile)
 		if err != nil {
-			// Handle error - could show in UI, for now just go back to list
 			m.viewMode = ViewList
 			m.infoForm = nil
 			m.table.Focus()
-			return m, nil
+			return m, m.flashError(fmt.Sprintf("Could not open editor: %v", err))
 		}
+		editForm.SetJumpCandidates(m.knownHosts())
 		m.editForm = editForm
 		m.infoForm = nil
 		m.viewMode = ViewEdit
@@ -375,48 +319,109 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case portForwardSubmitMsg:
 		if msg.err != nil {
-			// Show error in form
 			if m.portForwardForm != nil {
 				m.portForwardForm.err = msg.err.Error()
 			}
 			return m, nil
-		} else {
-			// Success: execute SSH command with port forwarding
-			if len(msg.sshArgs) > 0 {
-				sshCmd := exec.Command("ssh", msg.sshArgs...)
-
-				// Record the connection in history
-				if m.historyManager != nil && m.portForwardForm != nil {
-					err := m.historyManager.RecordConnection(m.portForwardForm.hostName)
-					if err != nil {
-						fmt.Printf("Warning: Could not record connection history: %v\n", err)
-					}
-				}
-
-				return m, tea.ExecProcess(sshCmd, func(err error) tea.Msg {
-					return tea.Quit()
-				})
-			}
-
-			// If no SSH args, just return to list view
-			m.viewMode = ViewList
-			m.portForwardForm = nil
-			m.table.Focus()
-			return m, nil
 		}
+		if len(msg.sshArgs) > 0 {
+			sshCmd := exec.Command("ssh", msg.sshArgs...)
+			if m.historyManager != nil && m.portForwardForm != nil {
+				_ = m.historyManager.RecordConnection(m.portForwardForm.hostName)
+			}
+			return m, tea.ExecProcess(sshCmd, func(err error) tea.Msg {
+				return tea.Quit()
+			})
+		}
+		m.viewMode = ViewList
+		m.portForwardForm = nil
+		m.table.Focus()
+		return m, nil
 
 	case portForwardCancelMsg:
-		// Cancel: return to list view
 		m.viewMode = ViewList
 		m.portForwardForm = nil
 		m.table.Focus()
 		return m, nil
 
 	case helpCloseMsg:
-		// Close help: return to list view
 		m.viewMode = ViewList
 		m.helpForm = nil
 		m.focusTable()
+		return m, nil
+
+	case jumpCancelMsg:
+		m.viewMode = ViewList
+		m.jumpForm = nil
+		m.focusTable()
+		return m, nil
+
+	case jumpConnectMsg:
+		m.viewMode = ViewList
+		m.jumpForm = nil
+		m.focusTable()
+		return m, m.connectToHostWithJump(msg.targetHost, msg.jumpHost, true)
+
+	case jumpSetTravelMsg:
+		if m.appConfig == nil {
+			def := config.GetDefaultAppConfig()
+			m.appConfig = &def
+		}
+		m.appConfig.TravelJumpHost = msg.jumpHost
+		if err := config.SaveAppConfig(m.appConfig); err != nil {
+			if m.jumpForm != nil {
+				m.jumpForm.err = fmt.Sprintf("Could not save travel jump: %v", err)
+				return m, nil
+			}
+			return m, m.flashError(fmt.Sprintf("Could not save travel jump: %v", err))
+		}
+		m.travelJump = msg.jumpHost
+		m.jumpForm = nil
+		m.viewMode = ViewList
+		m.updateTableRows()
+		m.focusTable()
+		return m, nil
+
+	case jumpBulkApplyMsg:
+		if _, err := config.BulkUpdateProxyJump(msg.hosts, msg.jumpHost, m.configFile); err != nil {
+			if m.jumpForm != nil {
+				m.jumpForm.err = err.Error()
+				return m, nil
+			}
+			return m, m.flashError(err.Error())
+		}
+		m.jumpForm = nil
+		m.viewMode = ViewList
+		if err := m.reloadHostsFromConfig(); err != nil {
+			return m, m.flashError(fmt.Sprintf("Updated ProxyJump, but reload failed: %v", err))
+		}
+		m.focusTable()
+		return m, nil
+
+	case syncCloseMsg:
+		m.viewMode = ViewList
+		m.syncForm = nil
+		m.focusTable()
+		return m, nil
+
+	case syncStatusMsg, syncActionDoneMsg:
+		if doneMsg, ok := msg.(syncActionDoneMsg); ok && doneMsg.err == nil && doneMsg.appCfg != nil {
+			m.appConfig = doneMsg.appCfg
+			if doneMsg.result != nil && doneMsg.result.Action == "pull" {
+				if err := m.reloadHostsFromConfig(); err != nil {
+					return m, m.flashError(fmt.Sprintf("Pulled, but reload failed: %v", err))
+				}
+				if m.groupStore != nil {
+					_ = m.groupStore.Reload()
+				}
+			}
+		}
+		if m.syncForm != nil {
+			var newForm *syncFormModel
+			newForm, cmd = m.syncForm.Update(msg)
+			m.syncForm = newForm
+			return m, cmd
+		}
 		return m, nil
 
 	case tmuxSubmitMsg:
@@ -454,7 +459,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				fmt.Printf("Warning: Could not remember tmux session: %v\n", err)
 			}
 		}
-		tmuxCmd := tmux.Command(msg.hosts, msg.layout, session, m.configFile)
+		tmuxCmd := tmux.CommandWithJump(msg.hosts, msg.layout, session, m.configFile, func(hostName string) string {
+			return m.effectiveJumpForHost(hostName)
+		})
 
 		m.tmuxForm = nil
 		m.recentForm = nil
@@ -634,9 +641,79 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.groupForm = newForm
 				return m, cmd
 			}
+		case ViewJump:
+			if m.jumpForm != nil {
+				var newForm *jumpFormModel
+				newForm, cmd = m.jumpForm.Update(msg)
+				m.jumpForm = newForm
+				return m, cmd
+			}
+		case ViewSync:
+			if m.syncForm != nil {
+				var newForm *syncFormModel
+				newForm, cmd = m.syncForm.Update(msg)
+				m.syncForm = newForm
+				return m, cmd
+			}
 		case ViewList:
 			// Handle list view keys
 			return m.handleListViewKeys(msg)
+		}
+
+	default:
+		// Forward non-key messages (like cursor.BlinkMsg) only to the active view.
+		switch m.viewMode {
+		case ViewAdd:
+			if m.addForm != nil {
+				m.addForm, cmd = m.addForm.Update(msg)
+				return m, cmd
+			}
+		case ViewEdit:
+			if m.editForm != nil {
+				updatedModel, editCmd := m.editForm.Update(msg)
+				m.editForm = updatedModel.(*editFormModel)
+				return m, editCmd
+			}
+		case ViewPortForward:
+			if m.portForwardForm != nil {
+				m.portForwardForm, cmd = m.portForwardForm.Update(msg)
+				return m, cmd
+			}
+		case ViewTmux:
+			if m.tmuxForm != nil {
+				m.tmuxForm, cmd = m.tmuxForm.Update(msg)
+				return m, cmd
+			}
+		case ViewGroupForm:
+			if m.groupForm != nil {
+				m.groupForm, cmd = m.groupForm.Update(msg)
+				return m, cmd
+			}
+		case ViewGroups:
+			if m.groupsForm != nil && m.groupsForm.filtering {
+				m.groupsForm, cmd = m.groupsForm.Update(msg)
+				return m, cmd
+			}
+		case ViewRecent:
+			if m.recentForm != nil && m.recentForm.filtering {
+				m.recentForm, cmd = m.recentForm.Update(msg)
+				return m, cmd
+			}
+		case ViewJump:
+			if m.jumpForm != nil {
+				m.jumpForm, cmd = m.jumpForm.Update(msg)
+				return m, cmd
+			}
+		case ViewSync:
+			if m.syncForm != nil {
+				m.syncForm, cmd = m.syncForm.Update(msg)
+				return m, cmd
+			}
+		case ViewList:
+			if m.searchMode {
+				m.searchInput, cmd = m.searchInput.Update(msg)
+				return m, cmd
+			}
 		}
 	}
 
@@ -784,15 +861,16 @@ func (m Model) handleListViewKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 	case "up", "ctrl+p":
 		if m.searchMode {
-			// Move the selection while the focus stays in the search input
+			before := m.table.Cursor()
 			m.table.MoveUp(1)
-			m.updateTableRows()
+			m.refreshCursorMarker(before)
 			return m, nil
 		}
 	case "down", "ctrl+n":
 		if m.searchMode {
+			before := m.table.Cursor()
 			m.table.MoveDown(1)
-			m.updateTableRows()
+			m.refreshCursorMarker(before)
 			return m, nil
 		}
 	case "tab":
@@ -816,46 +894,20 @@ func (m Model) handleListViewKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				err = config.DeleteSSHHostWithLine(*m.deleteHost)
 			}
 			if err != nil {
-				// Could display an error message here
 				m.deleteMode = false
 				m.deleteHost = nil
 				m.table.Focus()
-				return m, nil
-			}
-			// Refresh the hosts list
-			var parsedHosts []config.SSHHost
-			var parseErr error
-
-			if m.configFile != "" {
-				parsedHosts, parseErr = config.ParseSSHConfigFile(m.configFile)
-			} else {
-				parsedHosts, parseErr = config.ParseSSHConfig()
-			}
-
-			if parseErr != nil {
-				// Could display an error message here
-				m.deleteMode = false
-				m.deleteHost = nil
-				m.table.Focus()
-				return m, nil
+				return m, m.flashError(fmt.Sprintf("Delete failed: %v", err))
 			}
 			if m.deleteHost != nil {
 				m.removeSelectedHost(m.deleteHost.Name)
 			}
-			m.allHosts = parsedHosts
-			m.hosts = m.sortHosts(m.applyVisibilityFilter(parsedHosts))
-
-			// Reapply search filter if there is one active
-			if m.searchInput.Value() != "" {
-				m.filteredHosts = m.filterHosts(m.searchInput.Value())
-			} else {
-				m.filteredHosts = m.hosts
-			}
-
-			m.updateTableRows()
 			m.deleteMode = false
 			m.deleteHost = nil
 			m.table.Focus()
+			if err := m.reloadHostsFromConfig(); err != nil {
+				return m, m.flashError(fmt.Sprintf("Deleted host, but reload failed: %v", err))
+			}
 			return m, nil
 		} else if cmd := m.connectToSelectedHost(); cmd != nil {
 			return m, cmd
@@ -865,7 +917,7 @@ func (m Model) handleListViewKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			// Mark/unmark the selected host for a tmux session
 			if name, ok := m.currentHostName(); ok {
 				m.toggleHostSelection(name)
-				m.updateTableRows()
+				m.refreshSelectionAtCursor()
 			}
 			return m, nil
 		}
@@ -886,6 +938,18 @@ func (m Model) handleListViewKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "t":
 		if !m.searchMode && !m.deleteMode {
 			return m.openTmuxForm()
+		}
+	case "J":
+		if !m.searchMode && !m.deleteMode {
+			return m.openJumpForm(jumpModeConnect)
+		}
+	case "B":
+		if !m.searchMode && !m.deleteMode {
+			return m.openJumpForm(jumpModeBulk)
+		}
+	case "S":
+		if !m.searchMode && !m.deleteMode {
+			return m.openSyncForm()
 		}
 	case "R":
 		if !m.searchMode && !m.deleteMode {
@@ -914,9 +978,9 @@ func (m Model) handleListViewKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			if hostName, ok := m.currentHostName(); ok {
 				editForm, err := NewEditForm(hostName, m.styles, m.width, m.height, m.configFile)
 				if err != nil {
-					// Handle error - could show in UI
-					return m, nil
+					return m, m.flashError(fmt.Sprintf("Could not open editor: %v", err))
 				}
+				editForm.SetJumpCandidates(m.knownHosts())
 				m.editForm = editForm
 				m.viewMode = ViewEdit
 				return m, textinput.Blink
@@ -928,13 +992,7 @@ func (m Model) handleListViewKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			if hostName, ok := m.currentHostName(); ok {
 				moveForm, err := NewMoveForm(hostName, m.styles, m.width, m.height, m.configFile)
 				if err != nil {
-					// Show error message to user
-					m.errorMessage = err.Error()
-					m.showingError = true
-					return m, func() tea.Msg {
-						time.Sleep(3 * time.Second) // Show error for 3 seconds
-						return errorMsg("clear")
-					}
+					return m, m.flashError(err.Error())
 				}
 				m.moveForm = moveForm
 				m.viewMode = ViewMove
@@ -947,8 +1005,7 @@ func (m Model) handleListViewKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			if hostName, ok := m.currentHostName(); ok {
 				infoForm, err := NewInfoForm(hostName, m.styles, m.width, m.height, m.configFile)
 				if err != nil {
-					// Handle error - could show in UI
-					return m, nil
+					return m, m.flashError(fmt.Sprintf("Could not load host info: %v", err))
 				}
 				m.infoForm = infoForm
 				m.viewMode = ViewInfo
@@ -971,13 +1028,14 @@ func (m Model) handleListViewKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 			if err != nil || len(configFiles) <= 1 {
 				// Only one config file (or error), go directly to add form
-				var configFile string
+				var targetConfig string
 				if len(configFiles) == 1 {
-					configFile = configFiles[0]
+					targetConfig = configFiles[0]
 				} else {
-					configFile = m.configFile
+					targetConfig = m.configFile
 				}
-				m.addForm = NewAddForm("", m.styles, m.width, m.height, configFile)
+				m.addForm = NewAddForm("", m.styles, m.width, m.height, targetConfig)
+				m.addForm.SetJumpCandidates(m.knownHosts())
 				m.viewMode = ViewAdd
 			} else {
 				// Multiple config files, show file selector
@@ -985,6 +1043,7 @@ func (m Model) handleListViewKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				if err != nil {
 					// Fallback to default behavior if file selector fails
 					m.addForm = NewAddForm("", m.styles, m.width, m.height, m.configFile)
+					m.addForm.SetJumpCandidates(m.knownHosts())
 					m.viewMode = ViewAdd
 				} else {
 					m.fileSelectorForm = fileSelectorForm
@@ -996,13 +1055,12 @@ func (m Model) handleListViewKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "d":
 		if !m.searchMode && !m.deleteMode {
 			// Delete the selected host
+			hosts := m.listedHosts()
 			cursor := m.table.Cursor()
-			if cursor >= 0 && cursor < len(m.filteredHosts) {
-				// Get the host at the cursor position (which corresponds to filteredHosts index)
-				targetHost := &m.filteredHosts[cursor]
-
+			if cursor >= 0 && cursor < len(hosts) {
+				targetHost := hosts[cursor]
 				m.deleteMode = true
-				m.deleteHost = targetHost
+				m.deleteHost = &targetHost
 				m.table.Blur()
 				return m, nil
 			}
@@ -1017,9 +1075,38 @@ func (m Model) handleListViewKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			// Port forwarding for the selected host
 			if hostName, ok := m.currentHostName(); ok {
 				m.portForwardForm = NewPortForwardForm(hostName, m.styles, m.width, m.height, m.configFile, m.historyManager)
+				m.portForwardForm.travelJump = m.travelJump
 				m.viewMode = ViewPortForward
 				return m, textinput.Blink
 			}
+		}
+	case "pgup", "ctrl+u":
+		if !m.searchMode && !m.deleteMode {
+			before := m.table.Cursor()
+			m.table.MoveUp(10)
+			m.refreshCursorMarker(before)
+			return m, nil
+		}
+	case "pgdown", "ctrl+d":
+		if !m.searchMode && !m.deleteMode {
+			before := m.table.Cursor()
+			m.table.MoveDown(10)
+			m.refreshCursorMarker(before)
+			return m, nil
+		}
+	case "home":
+		if !m.searchMode && !m.deleteMode {
+			before := m.table.Cursor()
+			m.table.GotoTop()
+			m.refreshCursorMarker(before)
+			return m, nil
+		}
+	case "end":
+		if !m.searchMode && !m.deleteMode {
+			before := m.table.Cursor()
+			m.table.GotoBottom()
+			m.refreshCursorMarker(before)
+			return m, nil
 		}
 	case "h", "?":
 		if !m.searchMode && !m.deleteMode {
@@ -1094,12 +1181,35 @@ func (m Model) handleListViewKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		before := m.table.Cursor()
 		m.table, cmd = m.table.Update(msg)
 		if m.table.Cursor() != before {
-			// Redraw the cursor arrow on the newly selected row.
-			m.updateTableRows()
+			// Fast O(1) cursor arrow redraw without rebuilding all rows/widths.
+			m.refreshCursorMarker(before)
 		}
 	}
 
 	return m, cmd
+}
+
+// reloadHostsFromConfig re-parses the active SSH config and refreshes filtered rows.
+func (m *Model) reloadHostsFromConfig() error {
+	var parsedHosts []config.SSHHost
+	var err error
+	if m.configFile != "" {
+		parsedHosts, err = config.ParseSSHConfigFile(m.configFile)
+	} else {
+		parsedHosts, err = config.ParseSSHConfig()
+	}
+	if err != nil {
+		return err
+	}
+	m.allHosts = parsedHosts
+	m.hosts = m.sortHosts(m.applyVisibilityFilter(parsedHosts))
+	if m.searchInput.Value() != "" {
+		m.filteredHosts = m.filterHosts(m.searchInput.Value())
+	} else {
+		m.filteredHosts = m.sortHosts(m.hosts)
+	}
+	m.updateTableRows()
+	return nil
 }
 
 // focusSearch gives the keyboard focus to the search input
@@ -1119,15 +1229,11 @@ func (m *Model) applySearchFilter() {
 	} else {
 		m.filteredHosts = m.sortHosts(m.hosts)
 	}
-	// Rebuild the rows first so the cursor can be clamped to the new result
-	// set, then select the first match and redraw its cursor marker.
-	m.updateTableRows()
+	targetCursor := -1
 	if len(m.filteredHosts) > 0 {
-		m.table.SetCursor(0)
-	} else {
-		m.table.SetCursor(-1)
+		targetCursor = 0
 	}
-	m.updateTableRows()
+	m.updateTableRowsWithCursor(targetCursor)
 }
 
 // focusTable gives the keyboard focus back to the host table
@@ -1140,12 +1246,52 @@ func (m *Model) focusTable() {
 
 // flashError shows a temporary error banner in the list view.
 func (m *Model) flashError(message string) tea.Cmd {
+	m.errorSeq++
+	seq := m.errorSeq
 	m.errorMessage = message
 	m.showingError = true
-	return func() tea.Msg {
-		time.Sleep(3 * time.Second)
-		return errorMsg("clear")
+	if m.ready {
+		m.updateTableHeight()
 	}
+	return tea.Tick(3*time.Second, func(time.Time) tea.Msg {
+		return clearErrorMsg{seq: seq}
+	})
+}
+
+func (m Model) openJumpForm(mode jumpFormMode) (tea.Model, tea.Cmd) {
+	if m.deleteMode {
+		return m, nil
+	}
+	targetHost, _ := m.currentHostName()
+	m.jumpForm = NewJumpForm(mode, targetHost, m.selectedHosts, m.knownHosts(), m.travelJump, m.styles, m.width, m.height)
+	m.viewMode = ViewJump
+	return m, m.jumpForm.Init()
+}
+
+func (m Model) openSyncForm() (tea.Model, tea.Cmd) {
+	if m.deleteMode {
+		return m, nil
+	}
+	m.syncForm = NewSyncForm(m.appConfig, m.configFile, m.styles, m.width, m.height)
+	m.viewMode = ViewSync
+	return m, m.syncForm.Init()
+}
+
+func (m Model) findHostByName(name string) (config.SSHHost, bool) {
+	for _, h := range m.knownHosts() {
+		if h.Name == name {
+			return h, true
+		}
+	}
+	return config.SSHHost{Name: name}, false
+}
+
+func (m Model) effectiveJumpForHost(hostName string) string {
+	if m.travelJump == "" {
+		return ""
+	}
+	h, _ := m.findHostByName(hostName)
+	return config.ResolveJumpArg(h, m.travelJump)
 }
 
 // openTmuxForm opens the layout picker for the marked hosts, falling back to
@@ -1240,7 +1386,10 @@ func (m Model) connectToSelectedHost() tea.Cmd {
 	if !ok {
 		return nil
 	}
+	return m.connectToHostWithJump(hostName, "", false)
+}
 
+func (m Model) connectToHostWithJump(hostName, explicitJump string, bypassTravel bool) tea.Cmd {
 	// Record the connection in history
 	if m.historyManager != nil {
 		err := m.historyManager.RecordConnection(hostName)
@@ -1250,14 +1399,24 @@ func (m Model) connectToSelectedHost() tea.Cmd {
 		}
 	}
 
-	// Build the SSH command with the appropriate config file
-	var sshCmd *exec.Cmd
+	var args []string
 	if m.configFile != "" {
-		sshCmd = exec.Command("ssh", "-F", m.configFile, hostName)
-	} else {
-		sshCmd = exec.Command("ssh", hostName)
+		args = append(args, "-F", m.configFile)
 	}
 
+	h, _ := m.findHostByName(hostName)
+	jump := explicitJump
+	if jump == "" && !bypassTravel {
+		jump = m.travelJump
+	}
+	if jump != "" {
+		if resolved := config.ResolveJumpArg(h, jump); resolved != "" {
+			args = append(args, "-J", resolved)
+		}
+	}
+	args = append(args, hostName)
+
+	sshCmd := exec.Command("ssh", args...)
 	return tea.ExecProcess(sshCmd, func(err error) tea.Msg {
 		return tea.Quit()
 	})

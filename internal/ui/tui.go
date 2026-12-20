@@ -2,7 +2,6 @@ package ui
 
 import (
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/Gu1llaum-3/sshm/internal/config"
@@ -63,8 +62,8 @@ func NewModel(hosts []config.SSHHost, configFile string, searchMode bool, curren
 	// Create initial styles (will be updated on first WindowSizeMsg)
 	styles := NewStyles(80) // Default width
 
-	// Initialize ping manager with 5 second timeout
-	pingManager := connectivity.NewPingManager(5*time.Second, configFile)
+	// Initialize ping manager with 3 second timeout for snappy feedback
+	pingManager := connectivity.NewPingManager(3*time.Second, configFile)
 
 	// Create the model with default sorting by name
 	m := Model{
@@ -77,6 +76,7 @@ func NewModel(hosts []config.SSHHost, configFile string, searchMode bool, curren
 		groupStore:     groupStore,
 		currentVersion: currentVersion,
 		appConfig:      appConfig,
+		travelJump:     appConfig.EffectiveTravelJumpHost(),
 		styles:         styles,
 		width:          80,
 		height:         24,
@@ -102,54 +102,46 @@ func NewModel(hosts []config.SSHHost, configFile string, searchMode bool, curren
 		ti.Focus()
 	}
 
-	// Use dynamic column width calculation (will fallback to static if width not available)
-	markerWidth, nameWidth, hostnameWidth, tagsWidth, lastLoginWidth := m.calculateDynamicColumnWidths(sortedHosts)
+	// Create the table with initial dimensions (will be updated on first WindowSizeMsg)
+	paneW, _ := m.hostsPaneDimensions()
+	includeJump := m.shouldShowJumpColumn(sortedHosts, paneW)
+	columns := m.buildTableColumns(sortedHosts, paneW, includeJump)
+	m.hasJumpCol = includeJump
 
-	// Create table columns
-	columns := []table.Column{
-		{Title: "", Width: markerWidth},
-		{Title: "NAME", Width: nameWidth},
-		{Title: "HOSTNAME", Width: hostnameWidth},
-		// {Title: "User", Width: 12},                  // Commented to save space
-		// {Title: "Port", Width: 6},                   // Commented to save space
-		{Title: "TAGS", Width: tagsWidth},
-		{Title: "LAST LOGIN", Width: lastLoginWidth},
-	}
-
-	// Convert hosts to table rows
-	var rows []table.Row
+	now := time.Now()
+	allKnown := m.knownHosts()
+	rows := make([]table.Row, 0, len(sortedHosts))
 	for i, host := range sortedHosts {
-		// Get ping status indicator
 		statusIndicator := m.getPingStatusIndicator(host.Name)
+		tagsStr := formatTagsInline(host.Tags)
 
-		// Format tags for display
-		var tagsStr string
-		if len(host.Tags) > 0 {
-			// Add the # prefix to each tag and join them with spaces
-			var formattedTags []string
-			for _, tag := range host.Tags {
-				formattedTags = append(formattedTags, "#"+tag)
-			}
-			tagsStr = strings.Join(formattedTags, " ")
-		}
-
-		// Format last login information
 		var lastLoginStr string
 		if historyManager != nil {
 			if lastConnect, exists := historyManager.GetLastConnectionTime(host.Name); exists {
-				lastLoginStr = formatTimeAgo(lastConnect)
+				lastLoginStr = formatTimeAgoAt(now, lastConnect)
 			}
 		}
 
-		rows = append(rows, table.Row{
-			rowMarker(false, i == 0),
-			statusIndicator + " " + host.Name,
-			host.Hostname,
-			// host.User,        // Commented to save space
-			// host.Port,        // Commented to save space
-			tagsStr,
-			lastLoginStr,
-		})
+		marker := rowMarker(false, i == 0)
+		nameCell := statusIndicator + " " + host.Name
+		if includeJump {
+			rows = append(rows, table.Row{
+				marker,
+				nameCell,
+				host.Hostname,
+				formatJumpCell(host, allKnown),
+				tagsStr,
+				lastLoginStr,
+			})
+		} else {
+			rows = append(rows, table.Row{
+				marker,
+				nameCell,
+				host.Hostname,
+				tagsStr,
+				lastLoginStr,
+			})
+		}
 	}
 
 	// Create the table with initial height (will be updated on first WindowSizeMsg)
@@ -157,7 +149,7 @@ func NewModel(hosts []config.SSHHost, configFile string, searchMode bool, curren
 		table.WithColumns(columns),
 		table.WithRows(rows),
 		table.WithFocused(!searchMode),
-		table.WithHeight(10), // Initial height, will be recalculated dynamically
+		table.WithHeight(10),
 	)
 
 	// Style the table

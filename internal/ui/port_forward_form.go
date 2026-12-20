@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/Gu1llaum-3/sshm/internal/config"
 	"github.com/Gu1llaum-3/sshm/internal/history"
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
@@ -30,6 +31,7 @@ type portForwardModel struct {
 	width          int
 	height         int
 	configFile     string
+	travelJump     string
 	historyManager *history.HistoryManager
 }
 
@@ -106,6 +108,12 @@ func (m *portForwardModel) Update(msg tea.Msg) (*portForwardModel, tea.Cmd) {
 	var cmd tea.Cmd
 
 	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		m.width = msg.Width
+		m.height = msg.Height
+		m.styles = NewStyles(m.width)
+		return m, nil
+
 	case tea.KeyMsg:
 		switch msg.String() {
 		case "esc", "ctrl+c":
@@ -357,6 +365,23 @@ func (m *portForwardModel) submitForm() tea.Cmd {
 		// Add config file if specified
 		if m.configFile != "" {
 			sshArgs = append(sshArgs, "-F", m.configFile)
+		}
+		if m.travelJump != "" {
+			var host *config.SSHHost
+			if m.configFile != "" {
+				host, _ = config.GetSSHHostFromFile(m.hostName, m.configFile)
+			} else {
+				host, _ = config.GetSSHHost(m.hostName)
+			}
+			var resolved string
+			if host != nil {
+				resolved = config.ResolveJumpArg(*host, m.travelJump)
+			} else if m.hostName != m.travelJump {
+				resolved = m.travelJump
+			}
+			if resolved != "" {
+				sshArgs = append(sshArgs, "-J", resolved)
+			}
 		}
 
 		// Add forwarding arguments

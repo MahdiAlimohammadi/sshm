@@ -3,8 +3,11 @@ package history
 import (
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/Gu1llaum-3/sshm/internal/config"
 )
 
 // createTestHistoryManager creates a history manager with a temporary file for testing
@@ -160,5 +163,32 @@ func TestMigrateOldHistoryFile_NewFileExists(t *testing.T) {
 	}
 	if string(data) != `{"connections":{}}` {
 		t.Error("New file was modified when it shouldn't have been")
+	}
+}
+
+func TestHistoryManager_NullConnectionsJSONAndConcurrency(t *testing.T) {
+	hm := createTestHistoryManager(t)
+	if err := os.WriteFile(hm.historyPath, []byte(`{"connections":null}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := hm.loadHistory(); err != nil {
+		t.Fatalf("loadHistory() error = %v", err)
+	}
+
+	hosts := []config.SSHHost{{Name: "a"}, {Name: "b"}, {Name: "c"}}
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			name := hosts[idx%len(hosts)].Name
+			_ = hm.RecordConnection(name)
+			_ = hm.SortHostsByLastUsed(hosts)
+		}(i)
+	}
+	wg.Wait()
+
+	if count := hm.GetConnectionCount("a"); count == 0 {
+		t.Errorf("expected recorded connections for host a, got 0")
 	}
 }

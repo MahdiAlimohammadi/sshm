@@ -231,11 +231,7 @@ func truncateText(text string, max int) string {
 	if max == 1 {
 		return "…"
 	}
-	runes := []rune(text)
-	for len(runes) > 0 && lipgloss.Width(string(runes)) > max-1 {
-		runes = runes[:len(runes)-1]
-	}
-	return string(runes) + "…"
+	return ansi.Truncate(text, max, "…")
 }
 
 // plural formats a count with a naively pluralized English noun.

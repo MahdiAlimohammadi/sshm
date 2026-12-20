@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"sync"
 	"time"
 
 	"github.com/Gu1llaum-3/sshm/internal/config"
@@ -24,6 +25,7 @@ type RecentSession struct {
 // RecentStore persists the most recent multi-host tmux sessions, newest first,
 // capped at limit entries. A limit of 0 disables storing.
 type RecentStore struct {
+	mu       sync.RWMutex
 	path     string
 	limit    int
 	sessions []RecentSession
@@ -75,14 +77,11 @@ func (s *RecentStore) trim() {
 }
 
 func (s *RecentStore) save() error {
-	if err := os.MkdirAll(filepath.Dir(s.path), 0700); err != nil {
-		return err
-	}
 	data, err := json.MarshalIndent(s.sessions, "", "  ")
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(s.path, data, 0600)
+	return config.WriteFileAtomic(s.path, data, 0600)
 }
 
 // Add remembers session as the most recent entry. An identical entry (same
@@ -99,6 +98,9 @@ func (s *RecentStore) Add(session RecentSession) error {
 		session.Created = time.Now()
 	}
 	session.Hosts = append([]string(nil), session.Hosts...)
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
 
 	kept := make([]RecentSession, 0, len(s.sessions)+1)
 	for _, existing := range s.sessions {
@@ -118,7 +120,12 @@ func sameRecentSession(a, b RecentSession) bool {
 
 // List returns the remembered sessions, newest first.
 func (s *RecentStore) List() []RecentSession {
-	if s == nil || len(s.sessions) == 0 {
+	if s == nil {
+		return nil
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if len(s.sessions) == 0 {
 		return nil
 	}
 	out := make([]RecentSession, len(s.sessions))

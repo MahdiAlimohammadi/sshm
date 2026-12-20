@@ -2,6 +2,7 @@ package ui
 
 import (
 	"strings"
+	"time"
 
 	"github.com/Gu1llaum-3/sshm/internal/config"
 	"github.com/Gu1llaum-3/sshm/internal/history"
@@ -10,54 +11,156 @@ import (
 	"github.com/charmbracelet/lipgloss"
 )
 
-// calculateDynamicColumnWidths calculates column widths in terminal cells.
-// The widths passed to the table component are content widths; each cell also
-// gets two cells of horizontal padding, so the budget subtracts 2 per column.
-// Leftover space is given to the hostname column so the header rule and the
-// selected row span the whole table.
+func (m Model) knownHosts() []config.SSHHost {
+	if len(m.allHosts) > 0 {
+		return m.allHosts
+	}
+	return m.hosts
+}
+
+func (m Model) listedHosts() []config.SSHHost {
+	if m.filteredHosts != nil {
+		return m.filteredHosts
+	}
+	return m.hosts
+}
+
+// hostsPaneDimensions returns the exact content pane (width, height) used by
+// renderHostsPane so table state stays synchronized with View().
+func (m Model) hostsPaneDimensions() (int, int) {
+	width := m.width
+	height := m.height
+	if width <= 0 {
+		width = 80
+	}
+	if height <= 0 {
+		height = 24
+	}
+	reserved := 3 // top bar, breadcrumb, status bar
+	if height >= 18 {
+		reserved += 2 // top & bottom rules
+	}
+	bodyHeight := max(height-reserved, 1)
+	if width >= 74 {
+		sidebarWidth := min(24, max(18, width/5))
+		contentWidth := width - sidebarWidth - 1
+		if contentWidth >= 20 {
+			return contentWidth, bodyHeight
+		}
+	}
+	return width, max(bodyHeight-1, 1)
+}
+
+func (m Model) hostsPaneTableHeight(paneHeight, rowCount int) int {
+	headerLines := 1 // filter bar
+	if m.updateInfo != nil && m.updateInfo.Available {
+		headerLines++
+	}
+	if m.showingError && m.errorMessage != "" {
+		headerLines++
+	}
+	available := max(paneHeight-headerLines, 2)
+	tableHeight := available
+	if rowCount+2 < tableHeight {
+		tableHeight = rowCount + 2
+	}
+	if tableHeight < 2 {
+		tableHeight = 2
+	}
+	return tableHeight
+}
+
+func (m Model) shouldShowJumpColumn(hosts []config.SSHHost, paneWidth int) bool {
+	if paneWidth < 68 {
+		return false
+	}
+	if m.travelJump != "" {
+		return true
+	}
+	all := m.knownHosts()
+	for _, host := range hosts {
+		if host.ProxyJump != "" || host.ProxyCommand != "" || host.IsJumpHost(all) {
+			return true
+		}
+	}
+	return false
+}
+
+// calculateDynamicColumnWidths calculates column widths in terminal cells for the
+// 5-column layout. Leftover space goes to the hostname column.
 func (m *Model) calculateDynamicColumnWidths(hosts []config.SSHHost) (int, int, int, int, int) {
-	const columnCount = 5
+	markerW, nameW, hostW, _, tagsW, loginW := m.calculateDynamicColumnWidthsWithJump(hosts, false)
+	return markerW, nameW, hostW, tagsW, loginW
+}
+
+func (m *Model) calculateDynamicColumnWidthsWithJump(hosts []config.SSHHost, includeJump bool) (int, int, int, int, int, int) {
+	columnCount := 5
+	if includeJump {
+		columnCount = 6
+	}
 	markerWidth := 4 // "▸[x]"
 
 	nameWidth := lipgloss.Width("NAME ↓") + 1
 	hostnameWidth := lipgloss.Width("HOSTNAME") + 1
+	jumpWidth := 0
+	if includeJump {
+		jumpWidth = lipgloss.Width("JUMP") + 1
+	}
 	tagsWidth := lipgloss.Width("TAGS") + 1
 	lastLoginWidth := lipgloss.Width("LAST LOGIN") + 1
 
+	now := time.Now()
+	allHosts := m.knownHosts()
+	var loginTimes map[string]time.Time
+	if m.historyManager != nil {
+		loginTimes = make(map[string]time.Time, len(hosts))
+		for _, host := range hosts {
+			if lastConnect, exists := m.historyManager.GetLastConnectionTime(host.Name); exists {
+				loginTimes[host.Name] = lastConnect
+			}
+		}
+	}
+
 	for _, host := range hosts {
-		// Name column includes status indicator (2 cells) + space (1 cell).
+		// Name column includes status indicator + space.
 		if w := 3 + lipgloss.Width(host.Name); w > nameWidth {
 			nameWidth = w
 		}
 		if w := lipgloss.Width(host.Hostname); w > hostnameWidth {
 			hostnameWidth = w
 		}
-		if len(host.Tags) > 0 {
-			formatted := make([]string, len(host.Tags))
-			for i, tag := range host.Tags {
-				formatted[i] = "#" + tag
+		if includeJump {
+			if jc := formatJumpCell(host, allHosts); jc != "" {
+				if w := lipgloss.Width(jc); w > jumpWidth {
+					jumpWidth = w
+				}
 			}
-			if w := lipgloss.Width(strings.Join(formatted, " ")); w > tagsWidth {
+		}
+		if len(host.Tags) > 0 {
+			if w := lipgloss.Width(formatTagsInline(host.Tags)); w > tagsWidth {
 				tagsWidth = w
 			}
 		}
-		if m.historyManager != nil {
-			if lastConnect, exists := m.historyManager.GetLastConnectionTime(host.Name); exists {
-				if w := lipgloss.Width(formatTimeAgo(lastConnect)); w > lastLoginWidth {
+		if loginTimes != nil {
+			if lastConnect, exists := loginTimes[host.Name]; exists {
+				if w := lipgloss.Width(formatTimeAgoAt(now, lastConnect)); w > lastLoginWidth {
 					lastLoginWidth = w
 				}
 			}
 		}
 	}
 
-	minName, minHost, minTags, minLogin := 10, 8, 4, 8
+	minName, minHost, minJump, minTags, minLogin := 10, 8, 6, 4, 8
 	nameWidth = max(nameWidth, minName)
 	hostnameWidth = max(hostnameWidth, minHost)
 	tagsWidth = max(tagsWidth, minTags)
 	lastLoginWidth = max(lastLoginWidth, minLogin)
+	if includeJump {
+		jumpWidth = max(min(jumpWidth, 24), minJump)
+	}
 
 	if m.width <= 0 {
-		return markerWidth, nameWidth, max(hostnameWidth, 25), tagsWidth, lastLoginWidth
+		return markerWidth, nameWidth, max(hostnameWidth, 25), jumpWidth, tagsWidth, lastLoginWidth
 	}
 
 	budget := m.width - columnCount*2 // cell padding
@@ -66,32 +169,57 @@ func (m *Model) calculateDynamicColumnWidths(hosts []config.SSHHost) (int, int, 
 	}
 	avail := budget - markerWidth
 
-	desired := nameWidth + hostnameWidth + tagsWidth + lastLoginWidth
+	desired := nameWidth + hostnameWidth + jumpWidth + tagsWidth + lastLoginWidth
 	if desired <= avail {
 		hostnameWidth += avail - desired
-		return markerWidth, nameWidth, hostnameWidth, tagsWidth, lastLoginWidth
+		return markerWidth, nameWidth, hostnameWidth, jumpWidth, tagsWidth, lastLoginWidth
 	}
 
-	mins := [4]int{minName, minHost, minTags, minLogin}
-	wants := [4]int{
-		nameWidth - minName,
-		hostnameWidth - minHost,
-		tagsWidth - minTags,
-		lastLoginWidth - minLogin,
+	var mins, wants []int
+	if includeJump {
+		mins = []int{minName, minHost, minJump, minTags, minLogin}
+		wants = []int{
+			nameWidth - minName,
+			hostnameWidth - minHost,
+			jumpWidth - minJump,
+			tagsWidth - minTags,
+			lastLoginWidth - minLogin,
+		}
+	} else {
+		mins = []int{minName, minHost, minTags, minLogin}
+		wants = []int{
+			nameWidth - minName,
+			hostnameWidth - minHost,
+			tagsWidth - minTags,
+			lastLoginWidth - minLogin,
+		}
 	}
-	totalMin := mins[0] + mins[1] + mins[2] + mins[3]
+
+	totalMin := 0
+	for _, v := range mins {
+		totalMin += v
+	}
 	if totalMin >= avail {
-		widths := shrinkColumns(mins, avail)
-		return markerWidth, widths[0], widths[1], widths[2], widths[3]
+		widths := shrinkColumnSlice(mins, avail)
+		if includeJump {
+			return markerWidth, widths[0], widths[1], widths[2], widths[3], widths[4]
+		}
+		return markerWidth, widths[0], widths[1], 0, widths[2], widths[3]
 	}
 
 	leftover := avail - totalMin
-	totalWant := wants[0] + wants[1] + wants[2] + wants[3]
+	totalWant := 0
+	for _, v := range wants {
+		totalWant += v
+	}
 	if totalWant <= 0 {
-		return markerWidth, mins[0], mins[1] + leftover, mins[2], mins[3]
+		if includeJump {
+			return markerWidth, mins[0], mins[1] + leftover, mins[2], mins[3], mins[4]
+		}
+		return markerWidth, mins[0], mins[1] + leftover, 0, mins[2], mins[3]
 	}
 
-	extras := [4]int{}
+	extras := make([]int, len(mins))
 	used := 0
 	for i := range extras {
 		extras[i] = wants[i] * leftover / totalWant
@@ -99,21 +227,32 @@ func (m *Model) calculateDynamicColumnWidths(hosts []config.SSHHost) (int, int, 
 	}
 	extras[1] += leftover - used // rounding remainder goes to hostname
 
+	if includeJump {
+		return markerWidth,
+			mins[0] + extras[0],
+			mins[1] + extras[1],
+			mins[2] + extras[2],
+			mins[3] + extras[3],
+			mins[4] + extras[4]
+	}
 	return markerWidth,
 		mins[0] + extras[0],
 		mins[1] + extras[1],
+		0,
 		mins[2] + extras[2],
 		mins[3] + extras[3]
 }
 
-// shrinkColumns scales the minimum widths down so that they fit in avail
-// cells, keeping every column at least one cell wide.
-func shrinkColumns(mins [4]int, avail int) [4]int {
-	if avail < 4 {
-		avail = 4
+// shrinkColumnSlice scales minimum widths down so that they fit in avail cells.
+func shrinkColumnSlice(mins []int, avail int) []int {
+	if avail < len(mins) {
+		avail = len(mins)
 	}
-	total := mins[0] + mins[1] + mins[2] + mins[3]
-	widths := [4]int{}
+	total := 0
+	for _, w := range mins {
+		total += w
+	}
+	widths := make([]int, len(mins))
 	used := 0
 	for i, w := range mins {
 		scaled := w * avail / total
@@ -124,7 +263,6 @@ func shrinkColumns(mins [4]int, avail int) [4]int {
 		used += scaled
 	}
 	for used > avail {
-		// Take from the widest column that can still shrink.
 		idx := -1
 		for i, w := range widths {
 			if w > 1 && (idx == -1 || w > widths[idx]) {
@@ -144,14 +282,9 @@ func shrinkColumns(mins [4]int, avail int) [4]int {
 	return widths
 }
 
-// updateTableRows updates the table with filtered hosts
+// updateTableRows updates the table with filtered hosts keeping current cursor clamped.
 func (m *Model) updateTableRows() {
-	var rows []table.Row
-	hostsToShow := m.filteredHosts
-	if hostsToShow == nil {
-		hostsToShow = m.hosts
-	}
-
+	hostsToShow := m.listedHosts()
 	cursor := m.table.Cursor()
 	if cursor < 0 {
 		cursor = 0
@@ -159,51 +292,154 @@ func (m *Model) updateTableRows() {
 	if cursor >= len(hostsToShow) {
 		cursor = len(hostsToShow) - 1
 	}
+	m.updateTableRowsWithCursor(cursor)
+}
+
+// updateTableRowsWithCursor rebuilds table rows, columns, and pane height in a single pass.
+func (m *Model) updateTableRowsWithCursor(cursor int) {
+	hostsToShow := m.listedHosts()
+	if len(hostsToShow) == 0 {
+		cursor = -1
+	} else {
+		if cursor < 0 {
+			cursor = 0
+		}
+		if cursor >= len(hostsToShow) {
+			cursor = len(hostsToShow) - 1
+		}
+	}
+
+	paneW, paneH := m.hostsPaneDimensions()
+	if !m.ready {
+		paneW = max(m.width, 80)
+	}
+	includeJump := m.shouldShowJumpColumn(hostsToShow, paneW)
+
+	selectedSet := make(map[string]bool, len(m.selectedHosts))
+	for _, s := range m.selectedHosts {
+		selectedSet[s] = true
+	}
+
+	now := time.Now()
+	allHosts := m.knownHosts()
+	rows := make([]table.Row, 0, len(hostsToShow))
 
 	for i, host := range hostsToShow {
-		// Get ping status indicator
 		statusIndicator := m.getPingStatusIndicator(host.Name)
+		tagsStr := formatTagsInline(host.Tags)
 
-		// Format tags for display
-		var tagsStr string
-		if len(host.Tags) > 0 {
-			// Add the # prefix to each tag and join them with spaces
-			var formattedTags []string
-			for _, tag := range host.Tags {
-				formattedTags = append(formattedTags, "#"+tag)
-			}
-			tagsStr = strings.Join(formattedTags, " ")
-		}
-
-		// Format last login information
 		var lastLoginStr string
 		if m.historyManager != nil {
 			if lastConnect, exists := m.historyManager.GetLastConnectionTime(host.Name); exists {
-				lastLoginStr = formatTimeAgo(lastConnect)
+				lastLoginStr = formatTimeAgoAt(now, lastConnect)
 			}
 		}
 
-		rows = append(rows, table.Row{
-			rowMarker(m.isHostSelected(host.Name), i == cursor),
-			statusIndicator + " " + host.Name,
-			host.Hostname,
-			// host.User,      // Commented to save space
-			// host.Port,      // Commented to save space
-			tagsStr,
-			lastLoginStr,
-		})
+		marker := rowMarker(selectedSet[host.Name], i == cursor)
+		nameCell := statusIndicator + " " + host.Name
+		if includeJump {
+			rows = append(rows, table.Row{
+				marker,
+				nameCell,
+				host.Hostname,
+				formatJumpCell(host, allHosts),
+				tagsStr,
+				lastLoginStr,
+			})
+		} else {
+			rows = append(rows, table.Row{
+				marker,
+				nameCell,
+				host.Hostname,
+				tagsStr,
+				lastLoginStr,
+			})
+		}
 	}
 
-	m.table.SetRows(rows)
+	columns := m.buildTableColumns(hostsToShow, paneW, includeJump)
+	if len(m.table.Columns()) != len(columns) {
+		// Clear rows before changing column count so bubbles/table never indexes
+		// mismatched row/column slices inside UpdateViewport.
+		m.table.SetRows(nil)
+		m.table.SetColumns(columns)
+		m.table.SetRows(rows)
+	} else {
+		m.table.SetColumns(columns)
+		m.table.SetRows(rows)
+	}
+
 	if len(rows) == 0 {
 		m.table.SetCursor(-1)
 	} else {
 		m.table.SetCursor(cursor)
 	}
 
-	// Update table height and columns based on current terminal size
-	m.updateTableHeight()
-	m.updateTableColumns()
+	tableH := m.hostsPaneTableHeight(paneH, len(rows))
+	if m.ready {
+		m.table.SetWidth(paneW)
+		m.table.SetHeight(tableH)
+		m.tablePaneW = paneW
+		m.tablePaneH = tableH
+	} else {
+		m.updateTableHeight()
+	}
+	m.hasJumpCol = includeJump
+}
+
+// refreshCursorMarker updates only the marker cell for prevCursor and current cursor in O(1).
+func (m *Model) refreshCursorMarker(prevCursor int) {
+	hostsToShow := m.listedHosts()
+	rows := m.table.Rows()
+	if len(rows) != len(hostsToShow) {
+		m.updateTableRows()
+		return
+	}
+	newCursor := m.table.Cursor()
+	if prevCursor == newCursor {
+		return
+	}
+	if prevCursor >= 0 && prevCursor < len(rows) {
+		rows[prevCursor][0] = rowMarker(m.isHostSelected(hostsToShow[prevCursor].Name), false)
+	}
+	if newCursor >= 0 && newCursor < len(rows) {
+		rows[newCursor][0] = rowMarker(m.isHostSelected(hostsToShow[newCursor].Name), true)
+	}
+	m.table.SetRows(rows)
+}
+
+// refreshSelectionAtCursor updates only the selection marker for the currently focused row.
+func (m *Model) refreshSelectionAtCursor() {
+	hostsToShow := m.listedHosts()
+	rows := m.table.Rows()
+	cursor := m.table.Cursor()
+	if len(rows) != len(hostsToShow) || cursor < 0 || cursor >= len(rows) {
+		m.updateTableRows()
+		return
+	}
+	rows[cursor][0] = rowMarker(m.isHostSelected(hostsToShow[cursor].Name), true)
+	m.table.SetRows(rows)
+}
+
+// updatePingStatusRow updates only the status icon for hostName without rebuilding widths/timestamps.
+func (m *Model) updatePingStatusRow(hostName string) {
+	hostsToShow := m.listedHosts()
+	rows := m.table.Rows()
+	if len(rows) != len(hostsToShow) {
+		m.updateTableRows()
+		return
+	}
+	indicator := m.getPingStatusIndicator(hostName)
+	changed := false
+	for i, host := range hostsToShow {
+		if host.Name == hostName {
+			rows[i][1] = indicator + " " + host.Name
+			changed = true
+		}
+	}
+	if changed {
+		m.table.SetRows(rows)
+	}
 }
 
 // updateTableHeight dynamically adjusts table height based on terminal size
@@ -211,82 +447,29 @@ func (m *Model) updateTableHeight() {
 	if !m.ready {
 		return
 	}
-
-	// Calculate dynamic table height based on terminal size
-	// Layout breakdown:
-	// - top bar: 1 line
-	// - breadcrumb: 1 line
-	// - filter line: 1 line
-	// - status bar: 1 line
-	// The table component counts its header/border inside its height, so the
-	// rows above plus the footer leave height-4 lines for the table itself.
-	reservedHeight := 4
-	if m.updateInfo != nil && m.updateInfo.Available {
-		reservedHeight++
-	}
-	if m.showingError && m.errorMessage != "" {
-		reservedHeight++
-	}
-	availableHeight := m.height - reservedHeight
-	hostCount := len(m.table.Rows())
-
-	// Minimum height should be at least 3 rows for basic usability
-	// Even in very small terminals, we want to show at least header + 2 hosts
-	minTableHeight := 4 // 1 header + 3 data rows minimum
-	maxTableHeight := availableHeight
-	if maxTableHeight < minTableHeight {
-		maxTableHeight = minTableHeight
-	}
-
-	tableHeight := 1 // header
-	dataRowsNeeded := hostCount
-	maxDataRows := maxTableHeight - 1 // subtract 1 for header
-
-	if dataRowsNeeded <= maxDataRows {
-		// We have enough space for all hosts
-		tableHeight += dataRowsNeeded
-	} else {
-		// We need to limit to available space
-		tableHeight += maxDataRows
-	}
-
-	// Add one extra line to prevent the last host from being hidden
-	// This compensates for table rendering quirks in bubble tea
-	tableHeight += 1
-
-	// Update table height
-	m.table.SetHeight(tableHeight)
+	_, paneH := m.hostsPaneDimensions()
+	tableH := m.hostsPaneTableHeight(paneH, len(m.table.Rows()))
+	m.table.SetHeight(tableH)
+	m.tablePaneH = tableH
 }
 
 // updateTableColumns dynamically adjusts table column widths based on terminal size.
 func (m *Model) updateTableColumns() {
-	m.updateTableColumnsForWidth(m.width)
+	paneW, _ := m.hostsPaneDimensions()
+	if !m.ready && m.width > 0 {
+		paneW = m.width
+	}
+	m.updateTableColumnsForWidth(paneW)
 }
 
-// updateTableColumnsForWidth lays the table out for a content pane of the given
-// width. The dashboard renders the table inside the main pane, which is
-// narrower than the terminal when the section sidebar is visible.
-func (m *Model) updateTableColumnsForWidth(width int) {
-	if !m.ready {
-		return
-	}
-
-	hostsToShow := m.filteredHosts
-	if hostsToShow == nil {
-		hostsToShow = m.hosts
-	}
-
-	// calculateDynamicColumnWidths reads m.width, so use a shallow copy with
-	// the pane width instead of mutating the live model.
+func (m *Model) buildTableColumns(hosts []config.SSHHost, width int, includeJump bool) []table.Column {
 	pane := *m
 	pane.width = width
-	markerWidth, nameWidth, hostnameWidth, tagsWidth, lastLoginWidth := pane.calculateDynamicColumnWidths(hostsToShow)
+	markerWidth, nameWidth, hostnameWidth, jumpWidth, tagsWidth, lastLoginWidth := pane.calculateDynamicColumnWidthsWithJump(hosts, includeJump)
 
-	// Create new columns with updated widths and sort indicators
 	nameTitle := "NAME"
 	lastLoginTitle := "LAST LOGIN"
 
-	// Add sort indicators based on current sort mode
 	switch m.sortMode {
 	case SortByName:
 		nameTitle += " ↓"
@@ -294,19 +477,44 @@ func (m *Model) updateTableColumnsForWidth(width int) {
 		lastLoginTitle += " ↓"
 	}
 
-	columns := []table.Column{
+	if includeJump {
+		return []table.Column{
+			{Title: "", Width: markerWidth},
+			{Title: nameTitle, Width: nameWidth},
+			{Title: "HOSTNAME", Width: hostnameWidth},
+			{Title: "JUMP", Width: jumpWidth},
+			{Title: "TAGS", Width: tagsWidth},
+			{Title: lastLoginTitle, Width: lastLoginWidth},
+		}
+	}
+	return []table.Column{
 		{Title: "", Width: markerWidth},
 		{Title: nameTitle, Width: nameWidth},
 		{Title: "HOSTNAME", Width: hostnameWidth},
-		// {Title: "User", Width: userWidth},      // Commented to save space
-		// {Title: "Port", Width: portWidth},      // Commented to save space
 		{Title: "TAGS", Width: tagsWidth},
 		{Title: lastLoginTitle, Width: lastLoginWidth},
 	}
+}
 
+// updateTableColumnsForWidth lays the table out for a content pane of the given width.
+func (m *Model) updateTableColumnsForWidth(width int) {
+	if !m.ready {
+		return
+	}
+
+	hostsToShow := m.listedHosts()
+	includeJump := m.shouldShowJumpColumn(hostsToShow, width)
+	columns := m.buildTableColumns(hostsToShow, width, includeJump)
+
+	// Keep row cell lengths aligned with column count before updating columns.
+	if includeJump != m.hasJumpCol || len(columns) != len(m.table.Columns()) {
+		m.updateTableRows()
+		return
+	}
 	m.table.SetColumns(columns)
 	if width > 0 {
 		m.table.SetWidth(width)
+		m.tablePaneW = width
 	}
 }
 

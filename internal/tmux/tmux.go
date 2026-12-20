@@ -123,24 +123,33 @@ func sessionExists(name string) bool {
 }
 
 // BuildArgs returns the tmux argument list that creates a detached session
-// with one pane per host, arranges it with layout and attaches to it. When
-// insideTmux is true the current client is switched to the new session
-// instead, because tmux refuses to nest clients unless $TMUX is unset.
-//
-// tmux treats a lone ";" argument as a command separator, so the whole
-// sequence can be passed to a single `tmux` process.
+// with one pane per host, arranges it with layout and attaches to it.
 func BuildArgs(hosts []string, layout Layout, session, configFile string, insideTmux bool) []string {
+	return BuildArgsWithJump(hosts, layout, session, configFile, insideTmux, nil)
+}
+
+// BuildArgsWithJump behaves like BuildArgs and optionally resolves a per-host
+// JumpHost (-J) argument via jumpForHost.
+func BuildArgsWithJump(hosts []string, layout Layout, session, configFile string, insideTmux bool, jumpForHost func(string) string) []string {
 	if len(hosts) == 0 {
 		return nil
 	}
 
+	paneCmd := func(host string) string {
+		jump := ""
+		if jumpForHost != nil {
+			jump = jumpForHost(host)
+		}
+		return sshCommandWithJump(host, configFile, jump)
+	}
+
 	args := []string{
 		"new-session", "-d", "-s", session, "-n", "sshm",
-		sshCommand(hosts[0], configFile),
+		paneCmd(hosts[0]),
 	}
 
 	for _, host := range hosts[1:] {
-		args = append(args, ";", "split-window", "-t", session, sshCommand(host, configFile))
+		args = append(args, ";", "split-window", "-t", session, paneCmd(host))
 	}
 
 	// Show the host name on each pane border, so a grid stays readable.
@@ -169,12 +178,24 @@ func Command(hosts []string, layout Layout, session, configFile string) *exec.Cm
 	return exec.Command("tmux", BuildArgs(hosts, layout, session, configFile, InsideTmux())...)
 }
 
+// CommandWithJump returns the exec.Cmd that runs BuildArgsWithJump.
+func CommandWithJump(hosts []string, layout Layout, session, configFile string, jumpForHost func(string) string) *exec.Cmd {
+	return exec.Command("tmux", BuildArgsWithJump(hosts, layout, session, configFile, InsideTmux(), jumpForHost)...)
+}
+
 // sshCommand returns the shell command typed into a pane. tmux runs pane
 // commands through the user's shell, so values are quoted.
 func sshCommand(host, configFile string) string {
+	return sshCommandWithJump(host, configFile, "")
+}
+
+func sshCommandWithJump(host, configFile, jump string) string {
 	parts := []string{"ssh"}
 	if configFile != "" {
 		parts = append(parts, "-F", shellQuote(configFile))
+	}
+	if jump != "" {
+		parts = append(parts, "-J", shellQuote(jump))
 	}
 	parts = append(parts, shellQuote(host))
 	return strings.Join(parts, " ")

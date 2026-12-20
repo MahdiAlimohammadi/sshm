@@ -153,7 +153,7 @@ func (m *moveFormModel) View() string {
 
 func (m *moveFormModel) submitMove(targetFile string) tea.Cmd {
 	return func() tea.Msg {
-		err := config.MoveHostToFile(m.hostName, targetFile)
+		err := config.MoveHostToFileFromBase(m.hostName, targetFile, m.configFile)
 		return moveFormSubmitMsg{
 			hostName:   m.hostName,
 			targetFile: targetFile,

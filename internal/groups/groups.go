@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Gu1llaum-3/sshm/internal/config"
@@ -28,6 +29,7 @@ var ErrEmptyName = errors.New("group name cannot be empty")
 
 // Store persists named host groups in the SSHm config directory.
 type Store struct {
+	mu     sync.RWMutex
 	path   string
 	groups []Group
 }
@@ -64,14 +66,34 @@ func (s *Store) load() error {
 }
 
 func (s *Store) save() error {
-	if err := os.MkdirAll(filepath.Dir(s.path), 0700); err != nil {
-		return err
-	}
 	data, err := json.MarshalIndent(s.groups, "", "  ")
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(s.path, data, 0600)
+	return config.WriteFileAtomic(s.path, data, 0600)
+}
+
+// Path returns the backing groups.json file path.
+func (s *Store) Path() string {
+	if s == nil {
+		return ""
+	}
+	return s.path
+}
+
+// Reload reloads the groups list from disk.
+func (s *Store) Reload() error {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.groups = nil
+	if err := s.load(); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	s.sort()
+	return nil
 }
 
 func (s *Store) sort() {
@@ -82,7 +104,12 @@ func (s *Store) sort() {
 
 // List returns the groups sorted by name.
 func (s *Store) List() []Group {
-	if s == nil || len(s.groups) == 0 {
+	if s == nil {
+		return nil
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if len(s.groups) == 0 {
 		return nil
 	}
 	out := make([]Group, len(s.groups))
@@ -109,6 +136,9 @@ func (s *Store) Update(previous string, group Group) error {
 		return errors.New("group store is not available")
 	}
 
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
 	group.Name = name
 	group.Hosts = cleanHosts(group.Hosts)
 	group.Updated = time.Now()
@@ -130,6 +160,9 @@ func (s *Store) Delete(name string) error {
 	if s == nil {
 		return errors.New("group store is not available")
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
 	kept := make([]Group, 0, len(s.groups))
 	for _, existing := range s.groups {
 		if !strings.EqualFold(existing.Name, name) {

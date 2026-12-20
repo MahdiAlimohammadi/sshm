@@ -2,6 +2,7 @@
 package web
 
 import (
+	"context"
 	"embed"
 	"encoding/json"
 	"errors"
@@ -17,8 +18,10 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/Gu1llaum-3/sshm/internal/config"
+	"github.com/Gu1llaum-3/sshm/internal/ghsync"
 	"github.com/Gu1llaum-3/sshm/internal/groups"
 	"github.com/Gu1llaum-3/sshm/internal/validation"
 )
@@ -30,14 +33,17 @@ var staticFiles embed.FS
 type Options struct {
 	// ConfigFile is the base SSH config file. Empty means ~/.ssh/config.
 	ConfigFile string
+	// SyncAPIBaseURL overrides the GitHub API URL (useful for testing or GHE).
+	SyncAPIBaseURL string
 }
 
 // Server serves the web configuration UI and its JSON API.
 type Server struct {
-	configFile string
-	mu         sync.Mutex
-	mux        *http.ServeMux
-	index      []byte
+	configFile     string
+	syncAPIBaseURL string
+	mu             sync.Mutex
+	mux            *http.ServeMux
+	index          []byte
 }
 
 // NewServer creates a web configuration server.
@@ -47,9 +53,10 @@ func NewServer(opts Options) (*Server, error) {
 		return nil, fmt.Errorf("read embedded web UI: %w", err)
 	}
 	s := &Server{
-		configFile: opts.ConfigFile,
-		mux:        http.NewServeMux(),
-		index:      index,
+		configFile:     opts.ConfigFile,
+		syncAPIBaseURL: opts.SyncAPIBaseURL,
+		mux:            http.NewServeMux(),
+		index:          index,
 	}
 	s.routes()
 	return s, nil
@@ -69,6 +76,10 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/groups", s.handleSaveGroup)
 	s.mux.HandleFunc("DELETE /api/groups", s.handleDeleteGroup)
 	s.mux.HandleFunc("PUT /api/settings", s.handleSaveSettings)
+	s.mux.HandleFunc("GET /api/sync/status", s.handleSyncStatus)
+	s.mux.HandleFunc("PUT /api/sync/config", s.handleSaveSyncConfig)
+	s.mux.HandleFunc("POST /api/sync/pull", s.handleSyncPull)
+	s.mux.HandleFunc("POST /api/sync/push", s.handleSyncPush)
 
 	s.mux.HandleFunc("GET /", s.handleIndex)
 }
@@ -159,8 +170,38 @@ type settingsDTO struct {
 	FocusSearchOnStart bool     `json:"focus_search_on_start"`
 	PingOnStart        bool     `json:"ping_on_start"`
 	RecentTmuxSessions int      `json:"recent_tmux_sessions"`
+	TravelJumpHost     string   `json:"travel_jump_host,omitempty"`
 	QuitKeys           []string `json:"quit_keys"`
 	DisableEscQuit     bool     `json:"disable_esc_quit"`
+}
+
+type githubSyncDTO struct {
+	Configured      bool   `json:"configured"`
+	Repo            string `json:"repo"`
+	Branch          string `json:"branch"`
+	Path            string `json:"path"`
+	LocalTarget     string `json:"local_target"`
+	SyncGroups      bool   `json:"sync_groups"`
+	GroupsPath      string `json:"groups_path"`
+	TokenConfigured bool   `json:"token_configured"`
+	TokenSource     string `json:"token_source"`
+	LastSyncedAt    string `json:"last_synced_at,omitempty"`
+}
+
+type syncConfigPayload struct {
+	Repo        string `json:"repo"`
+	Branch      string `json:"branch"`
+	Path        string `json:"path"`
+	LocalTarget string `json:"local_target"`
+	SyncGroups  bool   `json:"sync_groups"`
+	GroupsPath  string `json:"groups_path,omitempty"`
+	Token       string `json:"token,omitempty"`
+	ClearToken  bool   `json:"clear_token,omitempty"`
+}
+
+type syncActionPayload struct {
+	Force   bool   `json:"force,omitempty"`
+	Message string `json:"message,omitempty"`
 }
 
 type stateResponse struct {
@@ -170,6 +211,7 @@ type stateResponse struct {
 	Hosts         []hostDTO      `json:"hosts"`
 	Groups        []groups.Group `json:"groups"`
 	Settings      settingsDTO    `json:"settings"`
+	GitHubSync    githubSyncDTO  `json:"github_sync"`
 }
 
 type hostPayload struct {
@@ -297,9 +339,33 @@ func settingsFromConfig(cfg *config.AppConfig) settingsDTO {
 		FocusSearchOnStart: cfg.IsFocusSearchOnStart(),
 		PingOnStart:        cfg.IsPingOnStart(),
 		RecentTmuxSessions: cfg.RecentTmuxSessionLimit(),
+		TravelJumpHost:     cfg.EffectiveTravelJumpHost(),
 		QuitKeys:           keys,
 		DisableEscQuit:     cfg.KeyBindings.DisableEscQuit,
 	}
+}
+
+func syncDTOFromConfig(cfg *config.AppConfig) githubSyncDTO {
+	var gs *config.GitHubSyncConfig
+	if cfg != nil {
+		gs = cfg.GitHubSync
+	}
+	tok, src := gs.EffectiveToken()
+	dto := githubSyncDTO{
+		Configured:      gs.IsConfigured(),
+		Branch:          gs.EffectiveBranch(),
+		Path:            gs.EffectivePath(),
+		LocalTarget:     gs.EffectiveLocalTarget(),
+		GroupsPath:      gs.EffectiveGroupsPath(),
+		TokenConfigured: tok != "",
+		TokenSource:     src,
+	}
+	if gs != nil {
+		dto.Repo = gs.Repo
+		dto.SyncGroups = gs.SyncGroups
+		dto.LastSyncedAt = gs.LastSyncedAt
+	}
+	return dto
 }
 
 func hostToDTO(host config.SSHHost) hostDTO {
@@ -366,6 +432,7 @@ func (s *Server) loadState() (stateResponse, error) {
 		return state, fmt.Errorf("read app config: %w", err)
 	}
 	state.Settings = settingsFromConfig(appConfig)
+	state.GitHubSync = syncDTOFromConfig(appConfig)
 	appPath, _ := config.GetAppConfigPath()
 	state.AppConfigPath = appPath
 	return state, nil
@@ -603,7 +670,7 @@ func (s *Server) handleUpdateHost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := config.UpdateSSHHostInFile(oldName, host, existing.SourceFile); err != nil {
+	if err := config.UpdateSSHHostInFileWithLine(oldName, existing.LineNumber, host, existing.SourceFile); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -766,6 +833,7 @@ func (s *Server) handleSaveSettings(w http.ResponseWriter, r *http.Request) {
 	cfg.FocusSearchOnStart = &focus
 	cfg.PingOnStart = &ping
 	cfg.RecentTmuxSessions = &recent
+	cfg.TravelJumpHost = strings.TrimSpace(payload.TravelJumpHost)
 	cfg.KeyBindings = config.KeyBindings{
 		QuitKeys:       keys,
 		DisableEscQuit: payload.DisableEscQuit,
@@ -775,4 +843,147 @@ func (s *Server) handleSaveSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.writeState(w)
+}
+
+func (s *Server) newSyncClient() *ghsync.Client {
+	client := ghsync.NewClient(s.configFile)
+	if s.syncAPIBaseURL != "" {
+		client.APIBaseURL = s.syncAPIBaseURL
+	}
+	return client
+}
+
+func (s *Server) handleSyncStatus(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	cfg, err := config.LoadAppConfig()
+	s.mu.Unlock()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	defer cancel()
+
+	status, err := s.newSyncClient().Status(ctx, cfg)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "status": status})
+}
+
+func (s *Server) handleSaveSyncConfig(w http.ResponseWriter, r *http.Request) {
+	var payload syncConfigPayload
+	if err := decodeJSON(w, r, &payload); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	repo, err := ghsync.NormalizeRepo(payload.Repo)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	target := strings.ToLower(strings.TrimSpace(payload.LocalTarget))
+	if target == "" {
+		target = "include"
+	}
+	if target != "include" && target != "main" {
+		writeError(w, http.StatusBadRequest, "local_target must be include or main")
+		return
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	cfg, err := config.LoadAppConfig()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if cfg.GitHubSync == nil {
+		cfg.GitHubSync = &config.GitHubSyncConfig{}
+	}
+	cfg.GitHubSync.Repo = repo
+	cfg.GitHubSync.Branch = strings.TrimSpace(payload.Branch)
+	cfg.GitHubSync.Path = strings.TrimSpace(payload.Path)
+	cfg.GitHubSync.LocalTarget = target
+	cfg.GitHubSync.SyncGroups = payload.SyncGroups
+	cfg.GitHubSync.GroupsPath = strings.TrimSpace(payload.GroupsPath)
+	if payload.ClearToken {
+		cfg.GitHubSync.Token = ""
+	} else if tok := strings.TrimSpace(payload.Token); tok != "" {
+		cfg.GitHubSync.Token = tok
+	}
+	if err := config.SaveAppConfig(cfg); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	s.writeState(w)
+}
+
+func (s *Server) handleSyncPull(w http.ResponseWriter, r *http.Request) {
+	var payload syncActionPayload
+	if r.Body != nil {
+		if err := decodeJSON(w, r, &payload); err != nil && !strings.Contains(err.Error(), "request body is required") {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	cfg, err := config.LoadAppConfig()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
+	defer cancel()
+
+	res, err := s.newSyncClient().Pull(ctx, cfg, payload.Force)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	state, err := s.loadState()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "result": res, "state": state})
+}
+
+func (s *Server) handleSyncPush(w http.ResponseWriter, r *http.Request) {
+	var payload syncActionPayload
+	if r.Body != nil {
+		if err := decodeJSON(w, r, &payload); err != nil && !strings.Contains(err.Error(), "request body is required") {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	cfg, err := config.LoadAppConfig()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
+	defer cancel()
+
+	res, err := s.newSyncClient().Push(ctx, cfg, payload.Message, payload.Force)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	state, err := s.loadState()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "result": res, "state": state})
 }

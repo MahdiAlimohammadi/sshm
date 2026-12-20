@@ -48,18 +48,49 @@ type HostPingResult struct {
 
 // PingManager manages SSH connectivity checks for multiple hosts
 type PingManager struct {
-	results    map[string]*HostPingResult
-	mutex      sync.RWMutex
-	timeout    time.Duration
-	configFile string
+	results     map[string]*HostPingResult
+	mutex       sync.RWMutex
+	timeout     time.Duration
+	configFile  string
+	directSem   chan struct{}
+	externalSem chan struct{}
 }
 
 // NewPingManager creates a new ping manager with the specified timeout
 func NewPingManager(timeout time.Duration, configFile string) *PingManager {
+	if timeout <= 0 {
+		timeout = 3 * time.Second
+	}
 	return &PingManager{
-		results:    make(map[string]*HostPingResult),
-		timeout:    timeout,
-		configFile: configFile,
+		results:     make(map[string]*HostPingResult),
+		timeout:     timeout,
+		configFile:  configFile,
+		directSem:   make(chan struct{}, 12),
+		externalSem: make(chan struct{}, 4),
+	}
+}
+
+func (pm *PingManager) acquireSlot(ctx context.Context, sem chan struct{}) (func(), bool) {
+	if sem == nil {
+		return func() {}, true
+	}
+	select {
+	case sem <- struct{}{}:
+		return func() { <-sem }, true
+	case <-ctx.Done():
+		return nil, false
+	}
+}
+
+// MarkConnecting marks the listed hosts as connecting before async checks finish.
+func (pm *PingManager) MarkConnecting(hosts []config.SSHHost) {
+	pm.mutex.Lock()
+	defer pm.mutex.Unlock()
+	for _, host := range hosts {
+		pm.results[host.Name] = &HostPingResult{
+			HostName: host.Name,
+			Status:   StatusConnecting,
+		}
 	}
 }
 
@@ -81,6 +112,27 @@ func (pm *PingManager) GetResult(hostName string) (*HostPingResult, bool) {
 
 	result, exists := pm.results[hostName]
 	return result, exists
+}
+
+// SummaryCounts returns (online, offline, connecting) counts across the given host names.
+func (pm *PingManager) SummaryCounts(hostNames []string) (online, offline, connecting int) {
+	pm.mutex.RLock()
+	defer pm.mutex.RUnlock()
+	for _, name := range hostNames {
+		res, ok := pm.results[name]
+		if !ok {
+			continue
+		}
+		switch res.Status {
+		case StatusOnline:
+			online++
+		case StatusOffline:
+			offline++
+		case StatusConnecting:
+			connecting++
+		}
+	}
+	return online, offline, connecting
 }
 
 // updateStatus updates the status for a host
@@ -111,6 +163,19 @@ func (pm *PingManager) PingHost(ctx context.Context, host config.SSHHost) *HostP
 		return pm.pingWithExternalCommand(ctx, host, start)
 	}
 
+	release, ok := pm.acquireSlot(ctx, pm.directSem)
+	if !ok {
+		duration := time.Since(start)
+		pm.updateStatus(host.Name, StatusOffline, ctx.Err(), duration)
+		return &HostPingResult{
+			HostName: host.Name,
+			Status:   StatusOffline,
+			Error:    ctx.Err(),
+			Duration: duration,
+		}
+	}
+	defer release()
+
 	// Determine the actual hostname and port
 	hostname := host.Hostname
 	if hostname == "" {
@@ -127,7 +192,7 @@ func (pm *PingManager) PingHost(ctx context.Context, host config.SSHHost) *HostP
 	defer cancel()
 
 	// Try to establish a TCP connection first (faster than SSH handshake)
-	dialer := &net.Dialer{}
+	dialer := &net.Dialer{Timeout: pm.timeout}
 	conn, err := dialer.DialContext(pingCtx, "tcp", net.JoinHostPort(hostname, port))
 	if err != nil {
 		duration := time.Since(start)
@@ -141,11 +206,23 @@ func (pm *PingManager) PingHost(ctx context.Context, host config.SSHHost) *HostP
 	}
 	defer conn.Close()
 
+	// Ensure blocked SSH handshake reads abort when pingCtx expires or cancels.
+	stopCancel := context.AfterFunc(pingCtx, func() {
+		_ = conn.Close()
+	})
+	defer stopCancel()
+
+	handshakeTimeout := 2 * time.Second
+	if pm.timeout < handshakeTimeout {
+		handshakeTimeout = pm.timeout
+	}
+	_ = conn.SetDeadline(time.Now().Add(handshakeTimeout))
+
 	// If TCP connection succeeds, try SSH handshake
 	sshConfig := &ssh.ClientConfig{
 		User:            host.User,
 		HostKeyCallback: ssh.InsecureIgnoreHostKey(), // For ping purposes only
-		Timeout:         time.Second * 2,             // Short timeout for handshake
+		Timeout:         handshakeTimeout,
 	}
 
 	// We don't need to authenticate, just check if SSH is responding
@@ -174,17 +251,37 @@ func (pm *PingManager) PingHost(ctx context.Context, host config.SSHHost) *HostP
 
 // pingWithExternalCommand pings a host using the external SSH command
 func (pm *PingManager) pingWithExternalCommand(ctx context.Context, host config.SSHHost, start time.Time) *HostPingResult {
-	// Construct the SSH command
-	// ssh -q -o BatchMode=yes -o StrictHostKeyChecking=no -o ConnectTimeout=5 host exit
-	args := []string{"-q", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no"}
+	release, ok := pm.acquireSlot(ctx, pm.externalSem)
+	if !ok {
+		duration := time.Since(start)
+		pm.updateStatus(host.Name, StatusOffline, ctx.Err(), duration)
+		return &HostPingResult{
+			HostName: host.Name,
+			Status:   StatusOffline,
+			Error:    ctx.Err(),
+			Duration: duration,
+		}
+	}
+	defer release()
 
 	// Set timeout matching the manager's timeout
-	// Convert duration to seconds (rounding up to ensure we don't timeout too early in the command)
 	timeoutSec := int(pm.timeout.Seconds())
 	if timeoutSec < 1 {
 		timeoutSec = 1
 	}
-	args = append(args, "-o", fmt.Sprintf("ConnectTimeout=%d", timeoutSec))
+
+	// Construct the SSH command without touching known_hosts, ControlMaster sockets, or local port forwards.
+	args := []string{
+		"-q", "-T",
+		"-o", "BatchMode=yes",
+		"-o", "StrictHostKeyChecking=no",
+		"-o", "UserKnownHostsFile=/dev/null",
+		"-o", "ClearAllForwardings=yes",
+		"-o", "ControlMaster=no",
+		"-o", "ControlPath=none",
+		"-o", "LogLevel=ERROR",
+		"-o", fmt.Sprintf("ConnectTimeout=%d", timeoutSec),
+	}
 
 	// If we have a specific config file, use it
 	if pm.configFile != "" {
@@ -194,9 +291,11 @@ func (pm *PingManager) pingWithExternalCommand(ctx context.Context, host config.
 	// Add the host name and the command to run (exit)
 	args = append(args, host.Name, "exit")
 
+	pingCtx, cancel := context.WithTimeout(ctx, pm.timeout+2*time.Second)
+	defer cancel()
+
 	// Create command with context for timeout cancellation
-	// Note: We used pm.timeout for the ssh command option, but we also respect the context deadline
-	cmd := exec.CommandContext(ctx, "ssh", args...)
+	cmd := exec.CommandContext(pingCtx, "ssh", args...)
 
 	// Run the command
 	err := cmd.Run()
@@ -222,20 +321,39 @@ func (pm *PingManager) pingWithExternalCommand(ctx context.Context, host config.
 // PingAllHosts pings all hosts concurrently and returns a channel of results
 func (pm *PingManager) PingAllHosts(ctx context.Context, hosts []config.SSHHost) <-chan *HostPingResult {
 	resultChan := make(chan *HostPingResult, len(hosts))
+	if len(hosts) == 0 {
+		close(resultChan)
+		return resultChan
+	}
+
+	workerCount := 12
+	if len(hosts) < workerCount {
+		workerCount = len(hosts)
+	}
+
+	jobs := make(chan config.SSHHost, len(hosts))
+	for _, host := range hosts {
+		jobs <- host
+	}
+	close(jobs)
 
 	var wg sync.WaitGroup
-
-	for _, host := range hosts {
+	for i := 0; i < workerCount; i++ {
 		wg.Add(1)
-		go func(h config.SSHHost) {
+		go func() {
 			defer wg.Done()
-			result := pm.PingHost(ctx, h)
-			select {
-			case resultChan <- result:
-			case <-ctx.Done():
-				return
+			for host := range jobs {
+				if ctx.Err() != nil {
+					return
+				}
+				result := pm.PingHost(ctx, host)
+				select {
+				case resultChan <- result:
+				case <-ctx.Done():
+					return
+				}
 			}
-		}(host)
+		}()
 	}
 
 	// Close the channel when all goroutines are done

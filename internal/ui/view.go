@@ -55,6 +55,14 @@ func (m Model) View() string {
 		if m.groupForm != nil {
 			return m.groupForm.View()
 		}
+	case ViewJump:
+		if m.jumpForm != nil {
+			return m.jumpForm.View()
+		}
+	case ViewSync:
+		if m.syncForm != nil {
+			return m.syncForm.View()
+		}
 	case ViewList:
 		return m.renderListView()
 	}
@@ -176,6 +184,21 @@ func (m Model) dashboardBreadcrumb() (string, string) {
 			hosts = m.hosts
 		}
 		info := []string{fmt.Sprintf("%d/%d hosts", len(hosts), len(m.hosts))}
+		if m.pingManager != nil && len(hosts) > 0 {
+			names := make([]string, len(hosts))
+			for i, h := range hosts {
+				names[i] = h.Name
+			}
+			online, offline, connecting := m.pingManager.SummaryCounts(names)
+			if connecting > 0 {
+				info = append(info, fmt.Sprintf("%d up · checking %d", online, connecting))
+			} else if online > 0 || offline > 0 {
+				info = append(info, fmt.Sprintf("%d up · %d down", online, offline))
+			}
+		}
+		if m.travelJump != "" {
+			info = append(info, "✈ via "+m.travelJump)
+		}
 		if m.showHidden {
 			info = append(info, "hidden shown")
 		}
@@ -260,7 +283,8 @@ func (m Model) dashboardFooter(width int) string {
 		}
 		right = m.styles.StatusCount.Render(fmt.Sprintf("%d hosts", len(hosts)))
 		if len(hosts) > 0 {
-			right = m.styles.StatusCount.Render(fmt.Sprintf("%d/%d", m.table.Cursor()+1, len(hosts)))
+			pos := max(m.table.Cursor(), 0) + 1
+			right = m.styles.StatusCount.Render(fmt.Sprintf("%d/%d", pos, len(hosts)))
 			if len(m.selectedHosts) > 0 {
 				right += m.styles.StatusHint.Render(fmt.Sprintf("  %d marked", len(m.selectedHosts)))
 			}
@@ -297,20 +321,27 @@ func (m Model) renderHostsPane(width, height int) []string {
 	if available < 2 {
 		available = 2
 	}
-	table := m
-	table.updateTableColumnsForWidth(width)
-	// The table header renders two lines (titles + bottom border), so an
-	// unclipped table needs len(rows)+2 lines to show every host.
+	rows := m.table.Rows()
 	tableHeight := available
-	if rows := table.table.Rows(); len(rows)+2 < tableHeight {
+	if len(rows)+2 < tableHeight {
 		tableHeight = len(rows) + 2
 	}
 	if tableHeight < 2 {
 		tableHeight = 2
 	}
-	table.table.SetHeight(tableHeight)
-	table.table.SetWidth(width)
-	tableView := table.table.View()
+
+	var tableView string
+	if m.tablePaneW == width && m.tablePaneH == tableHeight {
+		// Fast path: table columns, height, and width were already computed on update.
+		tableView = m.table.View()
+	} else {
+		// Fallback for callers/tests that change dimensions directly without WindowSizeMsg.
+		table := m
+		table.updateTableColumnsForWidth(width)
+		table.table.SetHeight(tableHeight)
+		table.table.SetWidth(width)
+		tableView = table.table.View()
+	}
 	if m.searchMode {
 		tableView = m.styles.TableUnfocused.Render(tableView)
 	} else {
@@ -393,7 +424,21 @@ func (m Model) renderSidebar(width, height int) []string {
 		panel.Render(truncateText(" 1/2/3 switch", width)),
 		panel.Render(truncateText(" ←/→ cycle", width)),
 		panel.Render(truncateText(" / filter", width)),
+		panel.Render(truncateText(" J jump / travel", width)),
+		panel.Render(truncateText(" S github sync", width)),
+		panel.Render(truncateText(" a add · ? help", width)),
 	)
+	if m.travelJump != "" {
+		travelBadge := lipgloss.NewStyle().
+			Background(lipgloss.Color(K9sPanel)).
+			Foreground(lipgloss.Color(K9sYellow)).
+			Bold(true).
+			Width(width)
+		lines = append(lines,
+			ruleStyle.Render(strings.Repeat("─", max(width, 1))),
+			travelBadge.Render(truncateText(" ✈ "+m.travelJump, width)),
+		)
+	}
 
 	if len(lines) > height {
 		lines = lines[:height]
@@ -475,10 +520,14 @@ func fitPaneLines(lines []string, width, height int) []string {
 }
 
 func (m Model) contextLabel() string {
+	base := "~/.ssh/config"
 	if m.configFile != "" {
-		return formatConfigFile(m.configFile)
+		base = formatConfigFile(m.configFile)
 	}
-	return "~/.ssh/config"
+	if m.travelJump != "" {
+		return base + "  ✈ jump:" + m.travelJump
+	}
+	return base
 }
 
 func (m Model) versionLabel() string {
@@ -511,9 +560,9 @@ func (m Model) listFooterKeys() string {
 		keyHint(m.styles, "SPACE", "mark"),
 		keyHint(m.styles, "ENTER", "connect"),
 		keyHint(m.styles, "t", "tmux"),
+		keyHint(m.styles, "J", "jump"),
+		keyHint(m.styles, "S", "sync"),
 		keyHint(m.styles, "g", "groups"),
-		keyHint(m.styles, "R", "recent"),
-		keyHint(m.styles, "1/2/3", "views"),
 		keyHint(m.styles, "?", "help"),
 	}, "  ")
 }

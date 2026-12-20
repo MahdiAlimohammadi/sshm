@@ -37,6 +37,7 @@ var helpSections = []helpSection{
 			{"←/→", "cycle through the three views"},
 			{"Enter", "connect to the selected host"},
 			{"↑/↓", "move selection (Ctrl+P/N in search)"},
+			{"PgUp/Dn", "scroll host table by page"},
 			{"i", "show host information"},
 			{"/", "filter the current list (regex, space-separated)"},
 			{"Tab", "switch between filter and table"},
@@ -51,9 +52,17 @@ var helpSections = []helpSection{
 		},
 	},
 	{
+		title: "JUMP & GITHUB SYNC",
+		entries: []helpEntry{
+			{"J", "jump server / travel mode (-J)"},
+			{"B", "bulk assign or clear ProxyJump"},
+			{"S", "GitHub repo config sync (pull/push)"},
+		},
+	},
+	{
 		title: "HOST MANAGEMENT",
 		entries: []helpEntry{
-			{"a", "add new host"},
+			{"a", "add new host (Ctrl+B jump tag, Ctrl+P/N jump)"},
 			{"e", "edit selected host"},
 			{"m", "move host to another config"},
 			{"d", "delete selected host"},
@@ -107,6 +116,11 @@ func (m *helpModel) pageSize() int {
 
 func (m *helpModel) Update(msg tea.Msg) (*helpModel, tea.Cmd) {
 	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		m.width = msg.Width
+		m.height = msg.Height
+		m.styles = NewStyles(m.width)
+		return m, nil
 	case tea.KeyMsg:
 		switch msg.String() {
 		case "esc", "q", "h", "enter", "ctrl+c":
@@ -165,15 +179,15 @@ func (m *helpModel) helpRows(width int) []string {
 		columns = [][]helpSection{
 			{helpSections[0]},
 			{helpSections[1], helpSections[2]},
-			{helpSections[3]},
+			{helpSections[3], helpSections[4]},
 		}
 	case width >= 68:
 		columns = [][]helpSection{
-			{helpSections[0]},
-			{helpSections[1], helpSections[2], helpSections[3]},
+			{helpSections[0], helpSections[1]},
+			{helpSections[2], helpSections[3], helpSections[4]},
 		}
 	default:
-		columns = [][]helpSection{{helpSections[0], helpSections[1], helpSections[2], helpSections[3]}}
+		columns = [][]helpSection{{helpSections[0], helpSections[1], helpSections[2], helpSections[3], helpSections[4]}}
 	}
 
 	const gap = 2

@@ -30,6 +30,12 @@ var searchMode bool
 // noUpdateCheck disables the async update check in the TUI
 var noUpdateCheck bool
 
+// jumpHost specifies an explicit jump server (-J) for CLI connections
+var jumpHost string
+
+// noJump ignores any configured travel_jump_host for a CLI connection
+var noJump bool
+
 // RootCmd is the base command when called without any subcommands
 var RootCmd = &cobra.Command{
 	Use:   "sshm [host] [command...]",
@@ -119,28 +125,36 @@ func runInteractiveMode() {
 	}
 
 	if len(hosts) == 0 {
-		fmt.Println("No SSH hosts found in your ~/.ssh/config file.")
-		fmt.Print("Would you like to add a new host now? [y/N]: ")
-		var response string
-		_, err := fmt.Scanln(&response)
-		if err == nil && (response == "y" || response == "Y") {
-			err := ui.RunAddForm("", configFile)
-			if err != nil {
-				fmt.Printf("Error adding host: %v\n", err)
-			}
-			// After adding, try to reload hosts and continue if any exist
-			if configFile != "" {
-				hosts, err = config.ParseSSHConfigFile(configFile)
+		displayPath := "~/.ssh/config"
+		if configFile != "" {
+			displayPath = configFile
+		}
+		fmt.Printf("No SSH hosts found in %s.\n", displayPath)
+		if appCfg, cfgErr := config.LoadAppConfig(); cfgErr == nil && appCfg.GitHubSync.IsConfigured() {
+			fmt.Println("GitHub sync is configured. Opening TUI (press S to pull your config, or run 'sshm sync pull').")
+		} else {
+			fmt.Print("Would you like to add a new host now? [y/N]: ")
+			var response string
+			_, err := fmt.Scanln(&response)
+			if err == nil && (response == "y" || response == "Y") {
+				err := ui.RunAddForm("", configFile)
+				if err != nil {
+					fmt.Printf("Error adding host: %v\n", err)
+				}
+				// After adding, try to reload hosts and continue if any exist
+				if configFile != "" {
+					hosts, err = config.ParseSSHConfigFile(configFile)
+				} else {
+					hosts, err = config.ParseSSHConfig()
+				}
+				if err != nil || len(hosts) == 0 {
+					fmt.Println("No hosts available, exiting.")
+					os.Exit(1)
+				}
 			} else {
-				hosts, err = config.ParseSSHConfig()
-			}
-			if err != nil || len(hosts) == 0 {
 				fmt.Println("No hosts available, exiting.")
 				os.Exit(1)
 			}
-		} else {
-			fmt.Println("No hosts available, exiting.")
-			os.Exit(1)
 		}
 	}
 
@@ -184,6 +198,32 @@ func connectToHost(hostName string, remoteCommand []string) {
 
 	if configFile != "" {
 		args = append(args, "-F", configFile)
+	}
+
+	effectiveJump := ""
+	if !noJump {
+		if strings.TrimSpace(jumpHost) != "" {
+			effectiveJump = strings.TrimSpace(jumpHost)
+		} else if appCfg, cfgErr := config.LoadAppConfig(); cfgErr == nil {
+			effectiveJump = appCfg.EffectiveTravelJumpHost()
+		}
+	}
+	if effectiveJump != "" {
+		var host *config.SSHHost
+		if configFile != "" {
+			host, _ = config.GetSSHHostFromFile(hostName, configFile)
+		} else {
+			host, _ = config.GetSSHHost(hostName)
+		}
+		var resolved string
+		if host != nil {
+			resolved = config.ResolveJumpArg(*host, effectiveJump)
+		} else if !strings.EqualFold(hostName, effectiveJump) {
+			resolved = effectiveJump
+		}
+		if resolved != "" {
+			args = append(args, "-J", resolved)
+		}
 	}
 
 	if forceTTY {
@@ -244,6 +284,8 @@ func Execute() {
 func init() {
 	RootCmd.PersistentFlags().StringVarP(&configFile, "config", "c", "", "SSH config file to use (default: ~/.ssh/config)")
 	RootCmd.Flags().BoolVarP(&forceTTY, "tty", "t", false, "Force pseudo-TTY allocation (useful for interactive remote commands)")
+	RootCmd.Flags().StringVarP(&jumpHost, "jump", "J", "", "Jump server to connect through (e.g. user@bastion:port)")
+	RootCmd.Flags().BoolVar(&noJump, "no-jump", false, "Ignore any active travel jump server for this connection")
 	RootCmd.PersistentFlags().BoolVarP(&searchMode, "search", "s", false, "Focus on search input at startup (the default, unless focus_search_on_start is false)")
 	RootCmd.PersistentFlags().BoolVar(&noUpdateCheck, "no-update-check", false, "Disable automatic update check")
 

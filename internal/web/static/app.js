@@ -154,6 +154,26 @@
     }
   }
 
+  function syncJumpOptions() {
+    const datalist = $('jumpHostOptions');
+    if (!datalist) return;
+    datalist.replaceChildren();
+    const hosts = (state && state.hosts) || [];
+    const jumpTagged = [];
+    const others = [];
+    for (const host of hosts) {
+      const tags = (host.tags || []).map((t) => t.toLowerCase());
+      if (tags.includes('jump') || tags.includes('bastion')) {
+        jumpTagged.push(host.name);
+      } else {
+        others.push(host.name);
+      }
+    }
+    for (const name of [...jumpTagged, ...others]) {
+      datalist.append(h('option', { value: name }));
+    }
+  }
+
   function applyState(next, forceSettings) {
     state = next;
     $('baseConfig').textContent = state.base_config || '—';
@@ -162,12 +182,14 @@
     $('groupCount').textContent = String((state.groups || []).length);
 
     syncHostFileOptions();
+    syncJumpOptions();
     renderHostList();
     renderGroupList();
     if (!settingsDirty || forceSettings) {
       renderSettings();
       settingsDirty = false;
     }
+    renderSyncConfig();
 
     if (!hostsInitialized) {
       hostsInitialized = true;
@@ -298,7 +320,9 @@
     $('hostUser').value = host ? host.user : '';
     $('hostPort').value = host ? host.port : '';
     $('hostIdentity').value = host ? host.identity : '';
-    $('hostTags').value = host ? (host.tags || []).join(', ') : '';
+    const tags = host ? [...(host.tags || [])] : [];
+    $('hostTags').value = tags.join(', ');
+    $('hostIsJump').checked = tags.some((t) => ['jump', 'bastion'].includes(t.toLowerCase()));
     $('hostProxyJump').value = host ? host.proxy_jump : '';
     $('hostRequestTTY').value = host ? host.request_tty || '' : '';
     $('hostExtraIdentities').value = host ? (host.extra_identities || []).join('\n') : '';
@@ -311,6 +335,15 @@
   }
 
   function collectHostPayload() {
+    const tags = splitComma($('hostTags').value);
+    const hasJumpTag = tags.some((t) => ['jump', 'bastion'].includes(t.toLowerCase()));
+    if ($('hostIsJump').checked && !hasJumpTag) {
+      tags.push('jump');
+    } else if (!$('hostIsJump').checked && hasJumpTag) {
+      for (let i = tags.length - 1; i >= 0; i--) {
+        if (tags[i].toLowerCase() === 'jump') tags.splice(i, 1);
+      }
+    }
     return {
       name: $('hostName').value.trim(),
       hostname: $('hostHostname').value.trim(),
@@ -323,7 +356,7 @@
       options: $('hostOptions').value.trim(),
       remote_command: $('hostRemoteCommand').value.trim(),
       request_tty: $('hostRequestTTY').value,
-      tags: splitComma($('hostTags').value),
+      tags,
       file: $('hostFile').value,
     };
   }
@@ -608,6 +641,30 @@
     $('settingRecent').value = String(settings.recent_tmux_sessions ?? 10);
     $('settingQuitKeys').value = (settings.quit_keys || []).join(', ');
     $('settingDisableEsc').checked = !!settings.disable_esc_quit;
+    $('settingTravelJump').value = settings.travel_jump_host || '';
+  }
+
+  function renderSyncConfig() {
+    if (!state || !state.github_sync) return;
+    const gs = state.github_sync;
+    $('syncRepo').value = gs.repo || '';
+    $('syncBranch').value = gs.branch || 'main';
+    $('syncPath').value = gs.path || 'ssh/config';
+    $('syncTarget').value = gs.local_target || 'include';
+    $('syncGroups').checked = !!gs.sync_groups;
+    $('syncToken').value = '';
+    if (gs.token_configured) {
+      $('syncTokenInfo').textContent = gs.token_source === 'env'
+        ? 'Using token from environment variable (SSHM_GITHUB_TOKEN / GITHUB_TOKEN).'
+        : 'Token is saved in config.json (0600). Leave blank to keep existing.';
+    } else {
+      $('syncTokenInfo').textContent = 'No token configured yet. Save a PAT or set SSHM_GITHUB_TOKEN.';
+    }
+    if (gs.configured && gs.last_synced_at) {
+      $('syncStatusSummary').textContent = `Configured (${gs.repo}) · Last synced: ${gs.last_synced_at}`;
+    } else if (gs.configured) {
+      $('syncStatusSummary').textContent = `Configured (${gs.repo})`;
+    }
   }
 
   $('settingsForm').addEventListener('input', () => {
@@ -638,6 +695,7 @@
       focus_search_on_start: $('settingFocusSearch').checked,
       ping_on_start: $('settingPing').checked,
       recent_tmux_sessions: recent,
+      travel_jump_host: $('settingTravelJump').value.trim(),
       quit_keys: quitKeys,
       disable_esc_quit: $('settingDisableEsc').checked,
     };
@@ -658,6 +716,83 @@
     hideError('settingsError');
     settingsDirty = false;
     renderSettings();
+  });
+
+  /* GitHub Sync */
+
+  $('syncForm').addEventListener('submit', (event) => {
+    event.preventDefault();
+    hideError('syncError');
+    const repo = $('syncRepo').value.trim();
+    if (!repo) {
+      showError('syncError', 'Repository (owner/repo) is required.');
+      $('syncRepo').focus();
+      return;
+    }
+    const payload = {
+      repo,
+      branch: $('syncBranch').value.trim(),
+      path: $('syncPath').value.trim(),
+      local_target: $('syncTarget').value,
+      sync_groups: $('syncGroups').checked,
+      token: $('syncToken').value.trim(),
+    };
+    withBusy($('syncSaveBtn'), async () => {
+      try {
+        const data = await api('PUT', '/api/sync/config', payload);
+        applyState(data.state);
+        toast('GitHub sync settings saved');
+      } catch (err) {
+        showError('syncError', err.message);
+        toast(err.message, 'error');
+      }
+    });
+  });
+
+  $('syncCheckBtn').addEventListener('click', () => {
+    hideError('syncError');
+    withBusy($('syncCheckBtn'), async () => {
+      try {
+        const data = await api('GET', '/api/sync/status');
+        const st = data.status;
+        $('syncStatusSummary').textContent =
+          `State: ${st.state} · Local: ${st.local_path || '—'} · Remote: ${st.repo || '—'}:${st.remote_path || '—'}`;
+        toast(`Sync status: ${st.state}`);
+      } catch (err) {
+        showError('syncError', err.message);
+        toast(err.message, 'error');
+      }
+    });
+  });
+
+  $('syncPullBtn').addEventListener('click', () => {
+    hideError('syncError');
+    withBusy($('syncPullBtn'), async () => {
+      try {
+        const data = await api('POST', '/api/sync/pull', { force: false });
+        applyState(data.state);
+        $('syncStatusSummary').textContent = data.result.message;
+        toast(data.result.message);
+      } catch (err) {
+        showError('syncError', err.message);
+        toast(err.message, 'error');
+      }
+    });
+  });
+
+  $('syncPushBtn').addEventListener('click', () => {
+    hideError('syncError');
+    withBusy($('syncPushBtn'), async () => {
+      try {
+        const data = await api('POST', '/api/sync/push', { force: false });
+        applyState(data.state);
+        $('syncStatusSummary').textContent = data.result.message;
+        toast(data.result.message);
+      } catch (err) {
+        showError('syncError', err.message);
+        toast(err.message, 'error');
+      }
+    });
   });
 
   /* Global actions */

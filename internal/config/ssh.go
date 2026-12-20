@@ -227,6 +227,7 @@ func parseSSHConfigFileWithProcessedFiles(configPath string, processedFiles map[
 	var currentHost *SSHHost
 	var pendingTags []string
 	scanner := bufio.NewScanner(file)
+	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 	lineNumber := 0
 
 	for scanner.Scan() {
@@ -272,6 +273,7 @@ func parseSSHConfigFileWithProcessedFiles(configPath string, processedFiles map[
 
 		switch key {
 		case "include":
+			pendingTags = nil
 			// Handle Include directive, one glob pattern per argument
 			for _, pattern := range parsed.args {
 				includeHosts, err := processIncludeDirective(pattern, configPath, processedFiles)
@@ -518,7 +520,7 @@ func hasNonSSHContent(filePath string) bool {
 		"# readme", "# documentation", "# license",
 		"package main", "function ", "class ", "def ",
 		"import ", "require ", "#include",
-		"SELECT ", "INSERT ", "UPDATE ", "DELETE ",
+		"select * from ", "insert into ", "create table ", "delete from ",
 	}
 
 	for _, indicator := range nonSSHIndicators {
@@ -978,6 +980,7 @@ func quickHostSearchInFile(hostName string, configPath string, processedFiles ma
 	defer file.Close()
 
 	scanner := bufio.NewScanner(file)
+	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 	for scanner.Scan() {
 		// Split the line the way OpenSSH does; this also skips empty lines and comments
 		parsed, ok := splitConfigLine(scanner.Text())
@@ -1092,6 +1095,12 @@ func IsPartOfMultiHostDeclaration(hostName string, configPath string) (bool, []s
 
 // UpdateSSHHostInFile updates an existing SSH host configuration in a specific file
 func UpdateSSHHostInFile(oldName string, newHost SSHHost, configPath string) error {
+	return UpdateSSHHostInFileWithLine(oldName, 0, newHost, configPath)
+}
+
+// UpdateSSHHostInFileWithLine updates an existing SSH host configuration in a specific file,
+// targeting the block at targetLineNumber when > 0.
+func UpdateSSHHostInFileWithLine(oldName string, targetLineNumber int, newHost SSHHost, configPath string) error {
 	configMutex.Lock()
 	defer configMutex.Unlock()
 
@@ -1112,17 +1121,20 @@ func UpdateSSHHostInFile(oldName string, newHost SSHHost, configPath string) err
 		return err
 	}
 
-	lines := strings.Split(string(content), "\n")
+	normalized := strings.ReplaceAll(string(content), "\r\n", "\n")
+	lines := strings.Split(normalized, "\n")
 	var newLines []string
 	i := 0
 	hostFound := false
 
 	for i < len(lines) {
+		currentLineNumber := i + 1
 		line := strings.TrimSpace(lines[i])
 
 		// Check for tags comment followed by Host
 		if strings.HasPrefix(line, "# Tags:") && i+1 < len(lines) {
 			nextLine := strings.TrimSpace(lines[i+1])
+			nextLineNumber := i + 2
 
 			// Check if this is a Host line that contains our target host
 			if foundHostNames, ok := hostLineNames(nextLine); ok {
@@ -1136,7 +1148,7 @@ func UpdateSSHHostInFile(oldName string, newHost SSHHost, configPath string) err
 					}
 				}
 
-				if targetHostIndex != -1 {
+				if targetHostIndex != -1 && (targetLineNumber == 0 || nextLineNumber == targetLineNumber) {
 					hostFound = true
 
 					if isMultiHost && len(hostNames) > 1 {
@@ -1220,7 +1232,7 @@ func UpdateSSHHostInFile(oldName string, newHost SSHHost, configPath string) err
 				}
 			}
 
-			if targetHostIndex != -1 {
+			if targetHostIndex != -1 && (targetLineNumber == 0 || currentLineNumber == targetLineNumber) {
 				hostFound = true
 
 				if isMultiHost && len(hostNames) > 1 {
@@ -1299,7 +1311,7 @@ func UpdateSSHHostInFile(oldName string, newHost SSHHost, configPath string) err
 
 	// Write back to file
 	newContent := strings.Join(newLines, "\n")
-	return os.WriteFile(configPath, []byte(newContent), 0600)
+	return WriteFileAtomic(configPath, []byte(newContent), 0600)
 }
 
 // DeleteSSHHost removes an SSH host configuration from the config file
@@ -1339,7 +1351,7 @@ func DeleteSSHHostFromFileWithLine(hostName, configPath string, targetLineNumber
 		return err
 	}
 
-	lines := strings.Split(string(content), "\n")
+	lines := strings.Split(strings.ReplaceAll(string(content), "\r\n", "\n"), "\n")
 	var newLines []string
 	i := 0
 	hostFound := false
@@ -1520,7 +1532,7 @@ func DeleteSSHHostFromFileWithLine(hostName, configPath string, targetLineNumber
 
 	// Write back to file
 	newContent := strings.Join(newLines, "\n")
-	return os.WriteFile(configPath, []byte(newContent), 0600)
+	return WriteFileAtomic(configPath, []byte(newContent), 0600)
 }
 
 // FindHostInAllConfigs finds a host in all configuration files and returns the host with its source file
@@ -1658,8 +1670,19 @@ func GetIncludedConfigFiles() ([]string, error) {
 
 // MoveHostToFile moves an SSH host from its current config file to a target config file
 func MoveHostToFile(hostName string, targetConfigFile string) error {
-	// Find the host in all configs to get its current location and data
-	host, err := FindHostInAllConfigs(hostName)
+	return MoveHostToFileFromBase(hostName, targetConfigFile, "")
+}
+
+// MoveHostToFileFromBase moves an SSH host from its current config file to a target config file,
+// searching within baseConfigFile when non-empty.
+func MoveHostToFileFromBase(hostName string, targetConfigFile string, baseConfigFile string) error {
+	var host *SSHHost
+	var err error
+	if baseConfigFile != "" {
+		host, err = GetSSHHostFromFile(hostName, baseConfigFile)
+	} else {
+		host, err = FindHostInAllConfigs(hostName)
+	}
 	if err != nil {
 		return err
 	}
@@ -1669,18 +1692,24 @@ func MoveHostToFile(hostName string, targetConfigFile string) error {
 		return fmt.Errorf("host '%s' is already in the target config file '%s'", hostName, targetConfigFile)
 	}
 
+	// Snapshot target file for rollback if removal from source fails.
+	prevTarget, prevErr := os.ReadFile(targetConfigFile)
+	existedBefore := prevErr == nil
+
 	// First, add the host to the target config file
 	err = AddSSHHostToFile(*host, targetConfigFile)
 	if err != nil {
 		return fmt.Errorf("failed to add host to target file: %v", err)
 	}
 
-	// Then, remove the host from its current source file
-	err = DeleteSSHHostFromFile(hostName, host.SourceFile)
+	// Then, remove the host from its exact source location
+	err = DeleteSSHHostFromFileWithLine(hostName, host.SourceFile, host.LineNumber)
 	if err != nil {
-		// If removal fails, we should try to rollback the addition, but for simplicity
-		// we'll just return the error. In a production environment, you might want
-		// to implement a proper rollback mechanism.
+		if existedBefore {
+			_ = WriteFileAtomic(targetConfigFile, prevTarget, 0600)
+		} else {
+			_ = os.Remove(targetConfigFile)
+		}
 		return fmt.Errorf("failed to remove host from source file: %v", err)
 	}
 
@@ -1704,7 +1733,12 @@ func GetConfigFilesExcludingCurrent(hostName string, baseConfigFile string) ([]s
 	}
 
 	// Find the host to get its current source file
-	host, err := FindHostInAllConfigs(hostName)
+	var host *SSHHost
+	if baseConfigFile != "" {
+		host, err = GetSSHHostFromFile(hostName, baseConfigFile)
+	} else {
+		host, err = FindHostInAllConfigs(hostName)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -1736,7 +1770,8 @@ func UpdateMultiHostBlock(originalHosts, newHosts []string, commonProperties SSH
 		return err
 	}
 
-	lines := strings.Split(string(content), "\n")
+	normalized := strings.ReplaceAll(string(content), "\r\n", "\n")
+	lines := strings.Split(normalized, "\n")
 	var newLines []string
 	i := 0
 	blockFound := false
@@ -1864,5 +1899,211 @@ func UpdateMultiHostBlock(originalHosts, newHosts []string, commonProperties SSH
 
 	// Write back to file
 	newContent := strings.Join(newLines, "\n")
-	return os.WriteFile(configPath, []byte(newContent), 0600)
+	return WriteFileAtomic(configPath, []byte(newContent), 0600)
+}
+
+// HasTag reports whether the host carries the given tag (case-insensitive).
+func (h SSHHost) HasTag(tag string) bool {
+	return hostHasTag(h.Tags, tag)
+}
+
+// IsExplicitJumpHost reports whether the host is tagged as a jump or bastion server.
+func (h SSHHost) IsExplicitJumpHost() bool {
+	return h.HasTag("jump") || h.HasTag("bastion")
+}
+
+// IsJumpHost reports whether the host is tagged as a jump/bastion server or referenced
+// by another host's ProxyJump directive.
+func (h SSHHost) IsJumpHost(allHosts []SSHHost) bool {
+	if h.IsExplicitJumpHost() {
+		return true
+	}
+	for _, other := range allHosts {
+		if other.Name == h.Name || other.ProxyJump == "" {
+			continue
+		}
+		if proxyJumpReferencesHost(other.ProxyJump, h.Name) {
+			return true
+		}
+	}
+	return false
+}
+
+func proxyJumpReferencesHost(proxyJump, hostName string) bool {
+	for _, hop := range strings.Split(proxyJump, ",") {
+		hop = strings.TrimSpace(hop)
+		hop = strings.Trim(hop, `"'`)
+		if hop == "" {
+			continue
+		}
+		if _, rest, ok := strings.Cut(hop, "@"); ok {
+			hop = rest
+		}
+		if h, _, ok := strings.Cut(hop, ":"); ok && !strings.HasPrefix(hop, "[") {
+			hop = h
+		}
+		if strings.EqualFold(hop, hostName) {
+			return true
+		}
+	}
+	return false
+}
+
+// JumpHostCandidates returns deduplicated candidate jump hosts from hosts,
+// excluding excludeName. Explicitly tagged jump/bastion hosts are ordered first,
+// followed by hosts referenced in ProxyJump, followed by all remaining hosts.
+func JumpHostCandidates(hosts []SSHHost, excludeName string) []SSHHost {
+	referenced := make(map[string]bool)
+	for _, h := range hosts {
+		if h.ProxyJump == "" {
+			continue
+		}
+		for _, candidate := range hosts {
+			if proxyJumpReferencesHost(h.ProxyJump, candidate.Name) {
+				referenced[strings.ToLower(candidate.Name)] = true
+			}
+		}
+	}
+
+	seen := make(map[string]bool, len(hosts))
+	var explicit, usedAsJump, others []SSHHost
+	for _, h := range hosts {
+		if h.Name == "" || (excludeName != "" && h.Name == excludeName) {
+			continue
+		}
+		key := strings.ToLower(h.Name)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		switch {
+		case h.IsExplicitJumpHost():
+			explicit = append(explicit, h)
+		case referenced[key]:
+			usedAsJump = append(usedAsJump, h)
+		default:
+			others = append(others, h)
+		}
+	}
+
+	sortByName := func(list []SSHHost) {
+		slices.SortFunc(list, func(a, b SSHHost) int {
+			return strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name))
+		})
+	}
+	sortByName(explicit)
+	sortByName(usedAsJump)
+	sortByName(others)
+
+	out := make([]SSHHost, 0, len(explicit)+len(usedAsJump)+len(others))
+	out = append(out, explicit...)
+	out = append(out, usedAsJump...)
+	out = append(out, others...)
+	return out
+}
+
+// ResolveJumpArg computes the effective OpenSSH -J argument when a travel or
+// one-off jump server is active. It avoids self-loops and chains with any
+// existing ProxyJump on the host.
+func ResolveJumpArg(host SSHHost, jumpHost string) string {
+	jumpHost = strings.TrimSpace(jumpHost)
+	if jumpHost == "" {
+		return ""
+	}
+	if strings.EqualFold(host.Name, jumpHost) || (host.Hostname != "" && strings.EqualFold(host.Hostname, jumpHost)) {
+		return ""
+	}
+	if proxyJumpReferencesHost(jumpHost, host.Name) {
+		return ""
+	}
+	if host.ProxyCommand != "" {
+		return ""
+	}
+	existing := strings.TrimSpace(host.ProxyJump)
+	if existing == "" || strings.EqualFold(existing, "none") {
+		return jumpHost
+	}
+	if proxyJumpReferencesHost(existing, jumpHost) || strings.EqualFold(existing, jumpHost) {
+		return existing
+	}
+	return jumpHost + "," + existing
+}
+
+// BulkUpdateProxyJump sets or clears ProxyJump on every host in hostNames.
+// Hosts matching proxyJump itself are skipped to prevent jump self-loops.
+func BulkUpdateProxyJump(hostNames []string, proxyJump string, baseConfigFile string) (int, error) {
+	proxyJump = strings.TrimSpace(proxyJump)
+	updated := 0
+	for _, name := range hostNames {
+		if name == "" || (proxyJump != "" && strings.EqualFold(name, proxyJump)) {
+			continue
+		}
+		var host *SSHHost
+		var err error
+		if baseConfigFile != "" {
+			host, err = GetSSHHostFromFile(name, baseConfigFile)
+		} else {
+			host, err = FindHostInAllConfigs(name)
+		}
+		if err != nil {
+			return updated, err
+		}
+		if host.ProxyJump == proxyJump {
+			continue
+		}
+		host.ProxyJump = proxyJump
+		if err := UpdateSSHHostInFileWithLine(host.Name, host.LineNumber, *host, host.SourceFile); err != nil {
+			return updated, err
+		}
+		updated++
+	}
+	return updated, nil
+}
+
+// EnsureIncludeDirective ensures that mainConfigPath contains an Include line
+// for includeTarget near the top of the file (creating mainConfigPath with 0600
+// permissions if it does not exist).
+func EnsureIncludeDirective(mainConfigPath string, includeTarget string) error {
+	configMutex.Lock()
+	defer configMutex.Unlock()
+
+	includeTarget = strings.TrimSpace(includeTarget)
+	if includeTarget == "" {
+		return fmt.Errorf("include target cannot be empty")
+	}
+
+	sshDir := filepath.Dir(mainConfigPath)
+	if err := os.MkdirAll(sshDir, 0700); err != nil {
+		return err
+	}
+
+	var content string
+	if data, err := os.ReadFile(mainConfigPath); err == nil {
+		content = strings.ReplaceAll(string(data), "\r\n", "\n")
+		for _, line := range strings.Split(content, "\n") {
+			parsed, ok := splitConfigLine(line)
+			if !ok || !strings.EqualFold(parsed.keyword, "include") {
+				continue
+			}
+			for _, arg := range parsed.args {
+				if arg == includeTarget || filepath.Clean(arg) == filepath.Clean(includeTarget) {
+					return nil
+				}
+			}
+		}
+		if err := backupConfig(mainConfigPath); err != nil {
+			return fmt.Errorf("failed to create backup: %w", err)
+		}
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+
+	includeLine := "Include " + formatSSHConfigValue(includeTarget)
+	var updated string
+	if strings.TrimSpace(content) == "" {
+		updated = includeLine + "\n"
+	} else {
+		updated = includeLine + "\n\n" + strings.TrimLeft(content, "\n")
+	}
+	return WriteFileAtomic(mainConfigPath, []byte(updated), 0600)
 }

@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"sync"
 	"time"
 
 	"github.com/Gu1llaum-3/sshm/internal/config"
@@ -34,6 +35,7 @@ type ConnectionInfo struct {
 
 // HistoryManager manages the connection history
 type HistoryManager struct {
+	mu          sync.RWMutex
 	historyPath string
 	history     *ConnectionHistory
 }
@@ -122,27 +124,33 @@ func (hm *HistoryManager) loadHistory() error {
 		return err
 	}
 
-	return json.Unmarshal(data, hm.history)
+	if err := json.Unmarshal(data, hm.history); err != nil {
+		return err
+	}
+	if hm.history.Connections == nil {
+		hm.history.Connections = make(map[string]ConnectionInfo)
+	}
+	return nil
 }
 
 // saveHistory saves the connection history to the JSON file
 func (hm *HistoryManager) saveHistory() error {
-	// Ensure the directory exists
-	dir := filepath.Dir(hm.historyPath)
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		return err
-	}
-
 	data, err := json.MarshalIndent(hm.history, "", "  ")
 	if err != nil {
 		return err
 	}
 
-	return os.WriteFile(hm.historyPath, data, 0600)
+	return config.WriteFileAtomic(hm.historyPath, data, 0600)
 }
 
 // RecordConnection records a new connection for the specified host
 func (hm *HistoryManager) RecordConnection(hostName string) error {
+	hm.mu.Lock()
+	defer hm.mu.Unlock()
+
+	if hm.history.Connections == nil {
+		hm.history.Connections = make(map[string]ConnectionInfo)
+	}
 	now := time.Now()
 
 	if conn, exists := hm.history.Connections[hostName]; exists {
@@ -164,6 +172,9 @@ func (hm *HistoryManager) RecordConnection(hostName string) error {
 
 // GetLastConnectionTime returns the last connection time for a host
 func (hm *HistoryManager) GetLastConnectionTime(hostName string) (time.Time, bool) {
+	hm.mu.RLock()
+	defer hm.mu.RUnlock()
+
 	if conn, exists := hm.history.Connections[hostName]; exists {
 		return conn.LastConnect, true
 	}
@@ -172,6 +183,9 @@ func (hm *HistoryManager) GetLastConnectionTime(hostName string) (time.Time, boo
 
 // GetConnectionCount returns the total number of connections for a host
 func (hm *HistoryManager) GetConnectionCount(hostName string) int {
+	hm.mu.RLock()
+	defer hm.mu.RUnlock()
+
 	if conn, exists := hm.history.Connections[hostName]; exists {
 		return conn.ConnectCount
 	}
@@ -180,24 +194,33 @@ func (hm *HistoryManager) GetConnectionCount(hostName string) int {
 
 // SortHostsByLastUsed sorts hosts by their last connection time (most recent first)
 func (hm *HistoryManager) SortHostsByLastUsed(hosts []config.SSHHost) []config.SSHHost {
+	hm.mu.RLock()
+	times := make(map[string]time.Time, len(hosts))
+	for _, h := range hosts {
+		if conn, exists := hm.history.Connections[h.Name]; exists {
+			times[h.Name] = conn.LastConnect
+		}
+	}
+	hm.mu.RUnlock()
+
 	sorted := make([]config.SSHHost, len(hosts))
 	copy(sorted, hosts)
 
 	sort.Slice(sorted, func(i, j int) bool {
-		timeI, existsI := hm.GetLastConnectionTime(sorted[i].Name)
-		timeJ, existsJ := hm.GetLastConnectionTime(sorted[j].Name)
+		timeI, existsI := times[sorted[i].Name]
+		timeJ, existsJ := times[sorted[j].Name]
 
 		// If both have history, sort by most recent first
 		if existsI && existsJ {
-			return timeI.After(timeJ)
+			if !timeI.Equal(timeJ) {
+				return timeI.After(timeJ)
+			}
+			return sorted[i].Name < sorted[j].Name
 		}
 
 		// Hosts with history come before hosts without history
-		if existsI && !existsJ {
-			return true
-		}
-		if !existsI && existsJ {
-			return false
+		if existsI != existsJ {
+			return existsI
 		}
 
 		// If neither has history, sort alphabetically
@@ -209,24 +232,30 @@ func (hm *HistoryManager) SortHostsByLastUsed(hosts []config.SSHHost) []config.S
 
 // SortHostsByMostUsed sorts hosts by their connection count (most used first)
 func (hm *HistoryManager) SortHostsByMostUsed(hosts []config.SSHHost) []config.SSHHost {
+	hm.mu.RLock()
+	infoMap := make(map[string]ConnectionInfo, len(hosts))
+	for _, h := range hosts {
+		if conn, exists := hm.history.Connections[h.Name]; exists {
+			infoMap[h.Name] = conn
+		}
+	}
+	hm.mu.RUnlock()
+
 	sorted := make([]config.SSHHost, len(hosts))
 	copy(sorted, hosts)
 
 	sort.Slice(sorted, func(i, j int) bool {
-		countI := hm.GetConnectionCount(sorted[i].Name)
-		countJ := hm.GetConnectionCount(sorted[j].Name)
+		connI, existsI := infoMap[sorted[i].Name]
+		connJ, existsJ := infoMap[sorted[j].Name]
 
 		// If counts are different, sort by count (highest first)
-		if countI != countJ {
-			return countI > countJ
+		if connI.ConnectCount != connJ.ConnectCount {
+			return connI.ConnectCount > connJ.ConnectCount
 		}
 
 		// If counts are equal, sort by most recent
-		timeI, existsI := hm.GetLastConnectionTime(sorted[i].Name)
-		timeJ, existsJ := hm.GetLastConnectionTime(sorted[j].Name)
-
-		if existsI && existsJ {
-			return timeI.After(timeJ)
+		if existsI && existsJ && !connI.LastConnect.Equal(connJ.LastConnect) {
+			return connI.LastConnect.After(connJ.LastConnect)
 		}
 
 		// If neither has history, sort alphabetically
@@ -238,6 +267,9 @@ func (hm *HistoryManager) SortHostsByMostUsed(hosts []config.SSHHost) []config.S
 
 // CleanupOldEntries removes connection history for hosts that no longer exist
 func (hm *HistoryManager) CleanupOldEntries(currentHosts []config.SSHHost) error {
+	hm.mu.Lock()
+	defer hm.mu.Unlock()
+
 	// Create a set of current host names
 	currentHostNames := make(map[string]bool)
 	for _, host := range currentHosts {
@@ -256,10 +288,12 @@ func (hm *HistoryManager) CleanupOldEntries(currentHosts []config.SSHHost) error
 
 // GetAllConnectionsInfo returns all connection information sorted by last connection time
 func (hm *HistoryManager) GetAllConnectionsInfo() []ConnectionInfo {
-	var connections []ConnectionInfo
+	hm.mu.RLock()
+	connections := make([]ConnectionInfo, 0, len(hm.history.Connections))
 	for _, conn := range hm.history.Connections {
 		connections = append(connections, conn)
 	}
+	hm.mu.RUnlock()
 
 	sort.Slice(connections, func(i, j int) bool {
 		return connections[i].LastConnect.After(connections[j].LastConnect)
@@ -270,6 +304,12 @@ func (hm *HistoryManager) GetAllConnectionsInfo() []ConnectionInfo {
 
 // RecordPortForwarding saves port forwarding configuration for a host
 func (hm *HistoryManager) RecordPortForwarding(hostName, forwardType, localPort, remoteHost, remotePort, bindAddress string) error {
+	hm.mu.Lock()
+	defer hm.mu.Unlock()
+
+	if hm.history.Connections == nil {
+		hm.history.Connections = make(map[string]ConnectionInfo)
+	}
 	now := time.Now()
 
 	portForwardConfig := &PortForwardConfig{
@@ -301,6 +341,9 @@ func (hm *HistoryManager) RecordPortForwarding(hostName, forwardType, localPort,
 
 // GetPortForwardingConfig retrieves the last used port forwarding configuration for a host
 func (hm *HistoryManager) GetPortForwardingConfig(hostName string) *PortForwardConfig {
+	hm.mu.RLock()
+	defer hm.mu.RUnlock()
+
 	if conn, exists := hm.history.Connections[hostName]; exists {
 		return conn.PortForwarding
 	}
