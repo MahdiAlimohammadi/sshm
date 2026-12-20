@@ -47,10 +47,7 @@ func (m *Model) startPingAllCmd() tea.Cmd {
 // pingSingleHostCmd creates a command to ping a single host
 func pingSingleHostCmd(pingManager *connectivity.PingManager, host config.SSHHost) tea.Cmd {
 	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
-		defer cancel()
-
-		result := pingManager.PingHost(ctx, host)
+		result := pingManager.PingHost(context.Background(), host)
 		return pingResultMsg(result)
 	}
 }
