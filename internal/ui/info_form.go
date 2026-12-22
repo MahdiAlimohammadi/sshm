@@ -132,7 +132,7 @@ func (m *infoFormModel) View() string {
 		{"ProxyJump", formatOptionalValue(m.host.ProxyJump)},
 		{"ProxyCommand", formatOptionalValue(m.host.ProxyCommand)},
 		{"SSH Options", formatSSHOptions(m.host.Options)},
-		{"Tags", formatTags(m.host.Tags)},
+		{"Tags", formatTags(m.host.EffectiveTags())},
 	}
 
 	var lines []string

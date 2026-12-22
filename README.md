@@ -31,7 +31,7 @@ SSHM is a beautiful command-line tool that transforms how you manage and connect
 - **🔄 Port Forwarding** - Easy setup for Local, Remote, and Dynamic (SOCKS) forwarding with history persistence
 - **🧰 tmux Multi-Host Sessions** - Mark several hosts and open them side by side in one tmux window with the layout of your choice
 - **📝 Easy Management** - Add, edit, move, and manage SSH configurations seamlessly
-- **🏷️ Tag Support** - Organize your hosts with custom tags for better categorization; use the special `hidden` tag to exclude hosts from the list while keeping them connectable
+- **🏷️ Tag Support** - Organize your hosts with custom tags for better categorization; use the special `hidden` tag to exclude hosts from the list while keeping them connectable; add a `# Subnet:` rule to tag every host of an IP range (datacenter, region) automatically
 - **🔍 Smart Search** - Find hosts quickly with built-in filtering and case-insensitive regular expressions
 - **📝 Connectivity Status** - Color-coded SSH connectivity indicators, checked in the background when the TUI starts and on demand
 - **🔔 Smart Updates** - Automatic version checking with update notifications
@@ -744,6 +744,48 @@ Host backend-prod
     BatchMode yes
 ```
 
+### Subnet Tags
+
+When your hosts live in several IP ranges or datacenters, tag a whole range at
+once with a `# Subnet:` comment instead of adding `# Tags:` to every host. The
+directive is a plain OpenSSH comment, so `ssh` itself keeps ignoring it.
+
+```ssh
+# ~/.ssh/config
+# Subnet: 172.25.3.0/24 -> Afranet-DC
+# Subnet: 172.25.10.0/24 -> Afranet-DC, prod
+# Subnet: 10.0.0.0/8 -> private
+
+Include ~/.ssh/config.d/*
+
+Host web-1
+    HostName 172.25.3.11
+```
+
+Every host whose `HostName` is an address inside a rule's range receives the
+rule's tags:
+
+- **Rules are global** - a rule applies to every host of the whole include
+  tree, no matter which file declares the rule and which file declares the
+  host. Put the rules in a header block at the top of a file, away from the
+  `Host` blocks.
+- **Several rules can match** - each match contributes its tags, most specific
+  prefix first, so a `/24` tag is listed before the tag of a covering `/16`.
+- **IP literals only** - `HostName` must be an address such as `172.25.3.11`;
+  names are never resolved. When `HostName` is omitted, the `Host` alias is
+  tested instead.
+- **Single hosts** - a bare address (`# Subnet: 172.25.3.5 -> edge`) works and
+  means `/32` (`/128` for IPv6).
+- **Never written back** - the tags are derived while loading: they appear in
+  the TUI, in `sshm search --tags`, and in `sshm info`, but editing, moving or
+  deleting a host never persists them as `# Tags:`, so the rules stay the only
+  source of truth.
+- **Malformed rules are ignored** - a typo in a rule has no effect and never
+  breaks loading your config, just like any other comment.
+
+Derived tags behave like normal tags wherever they are read, including the
+special `hidden` tag and `jump`/`bastion` detection.
+
 ### Supported SSH Options
 
 SSHM supports all standard SSH configuration options:
@@ -755,7 +797,7 @@ SSHM supports all standard SSH configuration options:
 - `IdentityFile` - Path to private key file
 - `ProxyJump` - Jump server for connection tunneling (e.g., `user@jumphost:port`)
 - `ProxyCommand` - Jump command for connection tunneling (e.g, `ssh -W %h:%p Jumphost`)
-- `Tags` - Custom tags (SSHM extension); the special tag `hidden` hides the host from the TUI and `sshm search` while keeping it connectable via `sshm <host>`
+- `Tags` - Custom tags (SSHM extension); the special tag `hidden` hides the host from the TUI and `sshm search` while keeping it connectable via `sshm <host>`. See [Subnet Tags](#subnet-tags) to tag whole IP ranges automatically
 
 **Additional SSH Options:**
 You can add any valid SSH option using the "SSH Options" field in the interactive forms. Enter them in command-line format (e.g., `-o Compression=yes -o ServerAliveInterval=60`) and SSHM will automatically convert them to the proper SSH config format.

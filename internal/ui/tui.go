@@ -113,7 +113,7 @@ func NewModel(hosts []config.SSHHost, configFile string, searchMode bool, curren
 	rows := make([]table.Row, 0, len(sortedHosts))
 	for i, host := range sortedHosts {
 		statusIndicator := m.getPingStatusIndicator(host.Name)
-		tagsStr := formatTagsInline(host.Tags)
+		tagsStr := formatTagsInline(host.EffectiveTags())
 
 		var lastLoginStr string
 		if historyManager != nil {

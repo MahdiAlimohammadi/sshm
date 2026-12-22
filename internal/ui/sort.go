@@ -68,7 +68,7 @@ func hostMatchesAllTerms(host config.SSHHost, terms []searchTerm) bool {
 			continue
 		}
 		tagMatched := false
-		for _, tag := range host.Tags {
+		for _, tag := range host.EffectiveTags() {
 			if term.matches(tag) {
 				tagMatched = true
 				break

@@ -341,6 +341,12 @@ code {
   background: rgba(255, 255, 255, 0.09);
 }
 
+.tag-derived {
+  color: #93a1b5;
+  background: rgba(147, 161, 181, 0.12);
+  border-color: rgba(147, 161, 181, 0.28);
+}
+
 .empty {
   padding: 24px 14px;
   text-align: center;

@@ -161,6 +161,7 @@ type hostDTO struct {
 	RemoteCommand   string   `json:"remote_command"`
 	RequestTTY      string   `json:"request_tty"`
 	Tags            []string `json:"tags"`
+	DerivedTags     []string `json:"derived_tags,omitempty"`
 	SourceFile      string   `json:"source_file"`
 	LineNumber      int      `json:"line_number"`
 }
@@ -390,6 +391,7 @@ func hostToDTO(host config.SSHHost) hostDTO {
 		RemoteCommand:   host.RemoteCommand,
 		RequestTTY:      host.RequestTTY,
 		Tags:            tags,
+		DerivedTags:     host.DerivedTags,
 		SourceFile:      host.SourceFile,
 		LineNumber:      host.LineNumber,
 	}

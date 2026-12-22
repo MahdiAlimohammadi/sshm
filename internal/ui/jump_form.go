@@ -106,7 +106,7 @@ func (m *jumpFormModel) rebuildOptions() {
 		if strings.EqualFold(h.Name, query) {
 			exactMatch = true
 		}
-		if query != "" && !matchesAllTerms(query, h.Name, h.Hostname, h.User, strings.Join(h.Tags, " ")) {
+		if query != "" && !matchesAllTerms(query, h.Name, h.Hostname, h.User, strings.Join(h.EffectiveTags(), " ")) {
 			continue
 		}
 		detail := h.Hostname

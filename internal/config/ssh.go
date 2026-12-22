@@ -38,8 +38,11 @@ type SSHHost struct {
 	RemoteCommand   string // Command to execute after SSH connection
 	RequestTTY      string // Request TTY (yes, no, force, auto)
 	Tags            []string
-	SourceFile      string // Path to the config file where this host is defined
-	LineNumber      int    // Line number in the source file where this host block starts (1-indexed)
+	// DerivedTags are tags computed from # Subnet: rules while parsing. They
+	// exist only in memory: read them through EffectiveTags, never write them.
+	DerivedTags []string `json:"-"`
+	SourceFile  string   // Path to the config file where this host is defined
+	LineNumber  int      // Line number in the source file where this host block starts (1-indexed)
 
 	// Temporary field to handle multiple aliases during parsing
 	aliasNames []string `json:"-"` // Do not serialize this field
@@ -175,11 +178,19 @@ func ParseSSHConfig() ([]SSHHost, error) {
 
 // ParseSSHConfigFile parses a specific SSH config file and returns the list of hosts
 func ParseSSHConfigFile(configPath string) ([]SSHHost, error) {
-	return parseSSHConfigFileWithProcessedFiles(configPath, make(map[string]bool))
+	var subnetRules []SubnetRule
+	hosts, err := parseSSHConfigFileWithProcessedFiles(configPath, make(map[string]bool), &subnetRules)
+	if err != nil {
+		return nil, err
+	}
+	applySubnetTags(hosts, subnetRules)
+	return hosts, nil
 }
 
-// parseSSHConfigFileWithProcessedFiles parses SSH config with include support
-func parseSSHConfigFileWithProcessedFiles(configPath string, processedFiles map[string]bool) ([]SSHHost, error) {
+// parseSSHConfigFileWithProcessedFiles parses SSH config with include support.
+// Subnet rules found anywhere in the tree are collected into subnetRules;
+// they are applied to all hosts by ParseSSHConfigFile once the parse is done.
+func parseSSHConfigFileWithProcessedFiles(configPath string, processedFiles map[string]bool, subnetRules *[]SubnetRule) ([]SSHHost, error) {
 	// Resolve absolute path to prevent infinite recursion
 	absPath, err := filepath.Abs(configPath)
 	if err != nil {
@@ -255,6 +266,17 @@ func parseSSHConfigFileWithProcessedFiles(configPath string, processedFiles map[
 			continue
 		}
 
+		// Check for a subnet rule comment: a mapping from an IP range to
+		// tags, collected across the whole config tree and applied to every
+		// host after parsing. It does not touch pendingTags, so a rule can
+		// sit between a # Tags: comment and its Host line.
+		if strings.HasPrefix(line, "# Subnet:") {
+			if rule, ok := parseSubnetRule(line); ok {
+				*subnetRules = append(*subnetRules, rule)
+			}
+			continue
+		}
+
 		// Split the line the way OpenSSH does; this also skips other comments
 		parsed, ok := splitConfigLine(line)
 		if !ok || len(parsed.args) == 0 {
@@ -276,7 +298,7 @@ func parseSSHConfigFileWithProcessedFiles(configPath string, processedFiles map[
 			pendingTags = nil
 			// Handle Include directive, one glob pattern per argument
 			for _, pattern := range parsed.args {
-				includeHosts, err := processIncludeDirective(pattern, configPath, processedFiles)
+				includeHosts, err := processIncludeDirective(pattern, configPath, processedFiles, subnetRules)
 				if err != nil {
 					// Don't fail the entire parse if include fails, just skip it
 					continue
@@ -400,7 +422,7 @@ func appendHostWithAliases(hosts []SSHHost, host *SSHHost) []SSHHost {
 }
 
 // processIncludeDirective processes an Include directive and returns hosts from included files
-func processIncludeDirective(pattern string, baseConfigPath string, processedFiles map[string]bool) ([]SSHHost, error) {
+func processIncludeDirective(pattern string, baseConfigPath string, processedFiles map[string]bool, subnetRules *[]SubnetRule) ([]SSHHost, error) {
 	// Expand tilde to home directory
 	if strings.HasPrefix(pattern, "~") {
 		homeDir, err := getHomeDir()
@@ -445,7 +467,7 @@ func processIncludeDirective(pattern string, baseConfigPath string, processedFil
 		}
 
 		// Recursively parse the included file
-		hosts, err := parseSSHConfigFileWithProcessedFiles(match, processedFiles)
+		hosts, err := parseSSHConfigFileWithProcessedFiles(match, processedFiles, subnetRules)
 		if err != nil {
 			// Skip files that can't be parsed rather than failing completely
 			continue
@@ -1559,7 +1581,8 @@ func GetAllConfigFiles() ([]string, error) {
 	}
 
 	processedFiles := make(map[string]bool)
-	_, _ = parseSSHConfigFileWithProcessedFiles(configPath, processedFiles)
+	var subnetRules []SubnetRule
+	_, _ = parseSSHConfigFileWithProcessedFiles(configPath, processedFiles, &subnetRules)
 
 	files := make([]string, 0, len(processedFiles))
 	for file := range processedFiles {
@@ -1573,7 +1596,7 @@ func GetAllConfigFiles() ([]string, error) {
 func FilterVisibleHosts(hosts []SSHHost) []SSHHost {
 	var visible []SSHHost
 	for _, h := range hosts {
-		if !hostHasTag(h.Tags, "hidden") {
+		if !hostHasTag(h.EffectiveTags(), "hidden") {
 			visible = append(visible, h)
 		}
 	}
@@ -1598,7 +1621,8 @@ func GetAllConfigFilesFromBase(baseConfigPath string) ([]string, error) {
 	}
 
 	processedFiles := make(map[string]bool)
-	_, _ = parseSSHConfigFileWithProcessedFiles(baseConfigPath, processedFiles)
+	var subnetRules []SubnetRule
+	_, _ = parseSSHConfigFileWithProcessedFiles(baseConfigPath, processedFiles, &subnetRules)
 
 	files := make([]string, 0, len(processedFiles))
 	for file := range processedFiles {
@@ -1902,9 +1926,10 @@ func UpdateMultiHostBlock(originalHosts, newHosts []string, commonProperties SSH
 	return WriteFileAtomic(configPath, []byte(newContent), 0600)
 }
 
-// HasTag reports whether the host carries the given tag (case-insensitive).
+// HasTag reports whether the host carries the given tag (case-insensitive),
+// explicit or derived from a # Subnet: rule.
 func (h SSHHost) HasTag(tag string) bool {
-	return hostHasTag(h.Tags, tag)
+	return hostHasTag(h.EffectiveTags(), tag)
 }
 
 // IsExplicitJumpHost reports whether the host is tagged as a jump or bastion server.

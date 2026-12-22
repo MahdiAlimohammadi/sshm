@@ -136,8 +136,8 @@ func (m *Model) calculateDynamicColumnWidthsWithJump(hosts []config.SSHHost, inc
 				}
 			}
 		}
-		if len(host.Tags) > 0 {
-			if w := lipgloss.Width(formatTagsInline(host.Tags)); w > tagsWidth {
+		if tags := host.EffectiveTags(); len(tags) > 0 {
+			if w := lipgloss.Width(formatTagsInline(tags)); w > tagsWidth {
 				tagsWidth = w
 			}
 		}
@@ -326,7 +326,7 @@ func (m *Model) updateTableRowsWithCursor(cursor int) {
 
 	for i, host := range hostsToShow {
 		statusIndicator := m.getPingStatusIndicator(host.Name)
-		tagsStr := formatTagsInline(host.Tags)
+		tagsStr := formatTagsInline(host.EffectiveTags())
 
 		var lastLoginStr string
 		if m.historyManager != nil {
@@ -558,10 +558,10 @@ func calculateTagsColumnWidth(hosts []config.SSHHost) int {
 	for _, host := range hosts {
 		// Format tags exactly as they appear in the table
 		var tagsStr string
-		if len(host.Tags) > 0 {
+		if tags := host.EffectiveTags(); len(tags) > 0 {
 			// Add the # prefix to each tag and join them with spaces
 			var formattedTags []string
-			for _, tag := range host.Tags {
+			for _, tag := range tags {
 				formattedTags = append(formattedTags, "#"+tag)
 			}
 			tagsStr = strings.Join(formattedTags, " ")

@@ -162,7 +162,7 @@
     const jumpTagged = [];
     const others = [];
     for (const host of hosts) {
-      const tags = (host.tags || []).map((t) => t.toLowerCase());
+      const tags = [...(host.tags || []), ...(host.derived_tags || [])].map((t) => t.toLowerCase());
       if (tags.includes('jump') || tags.includes('bastion')) {
         jumpTagged.push(host.name);
       } else {
@@ -246,6 +246,7 @@
         host.port,
         host.source_file,
         ...(host.tags || []),
+        ...(host.derived_tags || []),
       ]
         .join(' ')
         .toLowerCase();
@@ -279,10 +280,13 @@
           h('span', { class: 'item-title', text: host.name }),
           h('span', { class: 'item-sub', text: subParts.join(' · ') || '—' })
         );
-        if (host.tags && host.tags.length) {
+        const explicitTags = host.tags || [];
+        const allTags = [...explicitTags, ...(host.derived_tags || [])];
+        if (allTags.length) {
           const tags = h('span', { class: 'item-tags' });
-          for (const tag of host.tags) {
-            tags.append(h('span', { class: 'tag', text: tag }));
+          for (const tag of allTags) {
+            const derived = !explicitTags.some((t) => t.toLowerCase() === tag.toLowerCase());
+            tags.append(h('span', { class: derived ? 'tag tag-derived' : 'tag', text: tag }));
           }
           item.append(tags);
         }

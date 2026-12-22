@@ -142,7 +142,7 @@ func filterHosts(hosts []config.SSHHost, query string, tagsOnly, namesOnly bool)
 
 		// Search in tags if not names-only
 		if !namesOnly && !matched {
-			for _, tag := range host.Tags {
+			for _, tag := range host.EffectiveTags() {
 				if matcher.matches(tag) {
 					matched = true
 					break
@@ -180,7 +180,7 @@ func outputTable(hosts []config.SSHHost) {
 		if len(host.User) > userWidth {
 			userWidth = len(host.User)
 		}
-		tagsStr := strings.Join(host.Tags, ", ")
+		tagsStr := strings.Join(host.EffectiveTags(), ", ")
 		if len(tagsStr) > tagsWidth {
 			tagsWidth = len(tagsStr)
 		}
@@ -206,7 +206,7 @@ func outputTable(hosts []config.SSHHost) {
 		if user == "" {
 			user = "-"
 		}
-		tags := strings.Join(host.Tags, ", ")
+		tags := strings.Join(host.EffectiveTags(), ", ")
 		if tags == "" {
 			tags = "-"
 		}
@@ -239,7 +239,7 @@ type searchHostJSON struct {
 func outputJSON(hosts []config.SSHHost) {
 	payload := make([]searchHostJSON, 0, len(hosts))
 	for _, host := range hosts {
-		tags := host.Tags
+		tags := host.EffectiveTags()
 		if tags == nil {
 			tags = []string{}
 		}

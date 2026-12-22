@@ -135,7 +135,7 @@ func runInfo(out io.Writer, hostnameArg string, cfgFile string, pretty bool) int
 		ProxyJump:     maybeString(host.ProxyJump),
 		ProxyCommand:  maybeString(host.ProxyCommand),
 		Options:       maybeString(host.Options),
-		Tags:          host.Tags,
+		Tags:          host.EffectiveTags(),
 		RemoteCommand: maybeString(host.RemoteCommand),
 		RequestTTY:    maybeString(host.RequestTTY),
 		Source: &infoSource{
